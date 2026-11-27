@@ -105,6 +105,29 @@ for (const file of files) {
   }
 }
 
+// 3) Rust 新模块的日志只能走 tracing / stderr，禁止 stdout 直写：
+//    Node Host 的 stdout 是 JSON-RPC 协议帧，把日志混进去会让对端解析失败。
+//    只约束本次新增的地基模块；既有模块的 eprintln 迁移是独立批次。
+const NO_DIRECT_LOG_DIRS = [
+  "src-tauri/src/portable/",
+  "src-tauri/src/logging/",
+  "src-tauri/src/bootstrap/",
+];
+for (const file of files) {
+  const path = rel(file);
+  if (!NO_DIRECT_LOG_DIRS.some((prefix) => path.startsWith(prefix))) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines.forEach((line, index) => {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) return;
+    if (/\b(?:println|eprintln|print|eprint)!\s*\(/.test(line)) {
+      errors.push(
+        `${path}:${index + 1} 直接使用 print 宏：新模块请用 tracing（stderr）或 writeln!(stderr)`,
+      );
+    }
+  });
+}
+
 // ------------------------------------------------------------------
 // warn：文件体积与待办
 // ------------------------------------------------------------------

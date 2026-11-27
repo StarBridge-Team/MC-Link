@@ -341,6 +341,22 @@ export default {
     sectionsEmpty: "No extra settings sections",
   },
 
+  account: {
+    title: "Account",
+    desc: "Sign in to the Prism account center. Authorization happens in your system browser; the app only receives one callback on a loopback address",
+    signedOut:
+      "Signed out. Sign in to see account details here; the player name used when connecting is still set separately under General.",
+    waiting:
+      "The browser is open. Finish authorizing in the account center, then come back here (waiting up to three minutes).",
+    login: "Sign in",
+    logout: "Sign out",
+    siteLabel: "Account service",
+    offlineNote:
+      "Your player name and offline UUID are not affected by signing in; they stay under General.",
+    tokenNote:
+      "The access token stays in your local data directory and never reaches the interface; signing out deletes it.",
+  },
+
   plugins: {
     title: "Plugins",
     desc: "Adapters, detectors and couplers are all plugins; unknown values are ignored instead of failing",

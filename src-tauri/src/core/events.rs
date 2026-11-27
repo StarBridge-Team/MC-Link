@@ -32,6 +32,11 @@ pub mod topic {
     pub const APP_INTENT: &str = "mclink://app/intent";
     /// 窗口定向意图：`{ action }`。只发给目标窗口，不广播。
     pub const WINDOW: &str = "mclink://window";
+    /// 在线账号会话变化：`AccountSession | null`。登录/退出后广播。
+    ///
+    /// 负载就是 `domain::account::AccountSession`（**不含令牌**），`null` 表示已退出。
+    /// 没有 `rev`：会话是"最后写入者胜"的整体状态，各窗口重放同一条事件的结果一致。
+    pub const ACCOUNT_SESSION: &str = "mclink://account/session";
 }
 
 /// 事件投递目标（窗口 label）。

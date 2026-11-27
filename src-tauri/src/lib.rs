@@ -1,11 +1,14 @@
 mod bridge;
+mod bootstrap;
 mod build_channel;
 mod commands;
 mod core;
 mod domain;
 mod engine;
 mod hmcl;
+mod logging;
 mod persist;
+mod portable;
 mod tuning;
 mod state;
 mod utils;
@@ -23,7 +26,6 @@ mod downloader;
 mod effect;
 mod legal;
 mod m3;
-
 /// 取色能力的只读探针，仅供 `examples/` 与调试使用。
 ///
 /// # 为什么要有这个出口
@@ -170,9 +172,7 @@ pub fn run() {
             // 那是进程工作目录 —— 设置、插件密钥、会话令牌全落到那里，
             // 换个启动方式数据就"不见了"。环境坏了就让用户看到明确报错。
             let data_dir = resolve_data_dir(app)?;
-            std::fs::create_dir_all(&data_dir)
-                .map_err(|e| format!("创建数据目录 {} 失败: {}", data_dir.display(), e))?;
-
+            let _layout = crate::bootstrap::init_runtime(&data_dir)?;
             // 把实际数据目录加入 asset 协议白名单。
             //
             // `tauri.conf.json` 里只写了 `$APPDATA/**`，而**便携版的数据目录是 exe
@@ -231,6 +231,9 @@ pub fn run() {
 
             // 离线账号：`Setting/account.yml` 的唯一读写方。
             app.manage(domain::account::AccountService::new(data_dir.clone()));
+
+            // 在线账号（棱镜 Prism）：`account-auth.yml` 的唯一读写方，与离线身份互不影响。
+            app.manage(domain::account::AuthService::new(data_dir.clone()));
 
             // 代理池：启动时刷新一次（命中当天缓存则不发请求）。
             // 失败不影响启动——没有远端列表时内置 3 个源照常可用。
@@ -411,6 +414,7 @@ pub fn run() {
             get_tauri_version,
             account_get,
             account_register,
+            account_session_get, account_login, account_login_cancel, account_logout,
             get_setting,
             save_setting,
             get_personalization,

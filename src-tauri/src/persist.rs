@@ -52,6 +52,34 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     atomic_write(path, text.as_bytes())
 }
 
+/// 读取 TOML。文件不存在 → `T::default()`；损坏 → 隔离原文件并返回默认值。
+///
+/// 与 YAML/JSON 共用同一套损坏处理：先隔离、再返回默认值，绝不覆盖原文件。
+/// 后端运行配置（`config.toml`）走这条路径。
+pub fn load_toml<T: DeserializeOwned + Default>(path: &Path) -> Result<Loaded<T>, String> {
+    load_with(path, |text| {
+        toml::from_str::<T>(text).map_err(|e| e.to_string())
+    })
+}
+
+/// 原子写入 TOML（pretty 格式，便于人工排查）。
+pub fn save_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = toml::to_string_pretty(value).map_err(|e| format!("序列化失败: {}", e))?;
+    atomic_write(path, text.as_bytes())
+}
+
+/// 删除一份用户数据（退出登录、清理已失效的凭据）。
+///
+/// "本来就不存在"按成功处理：调用方不该为了删一个文件先探一次 `exists()`，
+/// 那只会把"文件恰好在这两步之间被删掉"变成一个假的失败。
+pub fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除 {} 失败: {}", path.display(), e)),
+    }
+}
+
 /// 原子写入原始字节：写 `.tmp` → `sync_all` → `rename` 覆盖目标。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {

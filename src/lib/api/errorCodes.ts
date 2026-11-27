@@ -25,6 +25,16 @@ export const ERROR_CODE_MESSAGES: Record<string, string> = {
   "invalid-argument": "请求参数不合法，请检查输入后重试。",
   "not-found": "找不到对应的内容（可能已被清理或尚未创建）。",
   internal: "程序内部出错，请重试；若反复出现请查看日志。",
+  // 账号登录（`commands/account.rs` + `domain/account/oauth.rs`）
+  "login-busy": "已有一次登录正在等待浏览器授权，请先完成或取消它。",
+  "login-cancelled": "已取消登录。",
+  "login-denied": "你在授权页取消了授权。",
+  "login-timeout": "等待授权超时，请重新登录。",
+  "login-unavailable": "本机无法监听回调端口，请检查安全软件是否拦截了本机回环连接。",
+  "browser-failed": "无法打开系统浏览器，请检查默认浏览器设置后重试。",
+  "auth-network": "无法连接账号服务，请检查网络后重试。",
+  "token-rejected": "账号服务拒绝了这次授权（令牌无效或已过期），请重新登录。",
+  "oauth-failed": "账号服务返回了无法识别的响应，请稍后重试。",
 };
 
 /** 按 code 取固定中文；未登记时回退到 `fallback`（一般是后端 `message`）。 */

@@ -136,3 +136,31 @@ Tauri 2 + Vue 3 + TypeScript 桌面客户端（`src/` + `src-tauri/`），外加
   OOBE 后端与界面、i18n 基础设施（现有 `zh-CN` / `en-US`，0.6.x 要补 `zh-TW`）、
   `@m3e/web` 前端外壳
 - 已知缺口：第三方 `widget` / `page` 插件尚无沙箱运行时；检测类/耦合类插件只有接口与路由，无内置实现
+
+## 8. 插件网关重构（B9–B14，2026-11-27 起）
+
+> 目标与批次见 `docs/plugin-gateway-reload.md`，决策见 `docs/adr/0001-plugin-gateway-reload.md`。
+> 本节的约束优先于旧文档中与它冲突的 Node Host/Rust 插件描述。
+
+1. **Node Host 只接管 Node 轨道**（`runtime.engine = "host"`）。`builtin` 与原生
+   `process` 插件继续走现有路径；不得把房间/设置/更新/账号权威搬到 Node。
+2. **信任与权限的权威在 Rust**。Host 只接收 Rust 下发的描述符，并在代理层做第二次
+   检查；不得让 Host 自行判定验签、信任等级或用户授权。
+3. **stdout 只走协议帧**。Rust 日志用 `tracing` 写 stderr/文件；Host 日志用 `pino` 写
+   stderr。新增模块禁止 `println!`/`eprintln!`（`scripts/check-arch.mjs` 已拦）。
+4. **Rust ↔ Host 协议**：stdio、换行分隔 JSON、UTF-8 无 BOM；帧上限 4 MiB；请求按 `id`
+   关联并带超时。协议破坏性变更必须升版本并同步 `docs/plugin-gateway-reload.md`。
+5. **不新增第二个前端 IPC 出口**。插件 widget 仍走声明式视图 + 现有 Tauri 命令；
+   `plugin-event` 按 `pluginId` 区分来源。房间事件继续带 `sessionId` + `rev`。
+6. **不做第三方 Rust `libloading` 插件**。原生第三方插件必须进程隔离；官方内置能力
+   直接编译在核心里，不为了"插件化"引入无隔离的 FFI 入口。
+7. **根目录只有一个来源**：`portable::RootLayout` 与 `portable::inspect`。不得在新代码里
+   自行 `join("Plugins")` / `join("Runtime")`；便携标记只认 `MCLINK-PORTABLE-V1`，
+   旧标记仅兼容，且必须是普通文件（拒绝符号链接）。
+8. **`config.toml` 只放后端运行参数**（日志、Node Host、网关并发）；用户设置继续走
+   `Setting/*.yml` 与 `persist` 契约。配置损坏必须隔离原文件后使用默认值，不得覆盖。
+9. **Node 运行时**：官方 Node LTS + SHA256 + 安全解压 + 原子替换 + `.prev` 回滚；
+   清单 `hostRange` 不兼容时禁用插件并提示，不得崩溃。迁移期 Bun 轨道可保留，
+   B14 才删除。
+10. **数据根不迁移**：便携 = exe 同目录；安装版 = Tauri `app_data_dir`。不得把安装版
+    写到 Program Files，也不得为了"对齐文档"把老用户数据搬去 `%LOCALAPPDATA%`。

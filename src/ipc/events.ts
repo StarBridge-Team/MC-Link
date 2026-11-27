@@ -39,3 +39,11 @@ export const UPDATE_INSTALL_ERROR = "update-install-error";
  * 它也是**启动后延迟发出**的（约 3 秒后），理由同上。
  */
 export const APP_ASSET_SCOPE_ERROR = "mclink://app/asset-scope-error";
+
+/**
+ * 在线账号会话变化。
+ *
+ * 负载是 `AccountSession | null`（**不含访问令牌**），`null` 表示已退出登录。
+ * 主题与 `src-tauri/src/core/events.rs` 的 `topic::ACCOUNT_SESSION` 逐字一致。
+ */
+export const ACCOUNT_SESSION = "mclink://account/session";

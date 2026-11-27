@@ -17,11 +17,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { useSettings, type AssetScopeError } from "../composables/useSettings";
 import { useUpdater, type UpdateInstallError } from "../composables/useUpdater";
+import { useAccountStore } from "../stores/account";
 import { useIntentStore, type AppIntent } from "../stores/intent";
 import { useRoomsStore } from "../stores/rooms";
 import { useWindowChromeStore } from "../stores/windowChrome";
+import type { AccountSession } from "../lib/api/account";
 import type { PersonalizationSettings } from "../lib/api/types";
 import {
+  ACCOUNT_SESSION,
   APP_ASSET_SCOPE_ERROR,
   APP_INTENT,
   APP_SETTINGS,
@@ -101,6 +104,13 @@ async function install(): Promise<void> {
     registered.push(
       await listen<AssetScopeError>(APP_ASSET_SCOPE_ERROR, (e) =>
         useSettings().reportAssetScopeError(e.payload),
+      ),
+    );
+    // 在线账号会话：登录/退出可能发生在别的窗口（例如设置窗口），
+    // 每个窗口各持一份投影，只更新、不回写（回写会形成"事件 → 写盘 → 事件"回环）。
+    registered.push(
+      await listen<AccountSession | null>(ACCOUNT_SESSION, (e) =>
+        useAccountStore().applySession(e.payload),
       ),
     );
     unlisten = registered;

@@ -167,10 +167,14 @@ WidgetPlacement { monitor, dx, dy, w, h, edge, margin }   // dx/dy/w/h 均为逻
 ```
 src-tauri/src/
 ├─ lib.rs                  # 只做 wiring
-├─ bootstrap/              # 启动期一次性动作（setup / deep_link / effects / single_instance）
+├─ bootstrap/              # 启动期装配（根目录 / config.toml / 日志）
+├─ portable/               # 便携标记 + RootLayout（数据根唯一来源）
+├─ logging/                # tracing 初始化（stderr + 可选文件）
+├─ node_host/              # Node Host supervisor / RPC / Node 运行时（B10 起）
 ├─ core/                   # error / events / ids / http / lock / data_dir / cache / persist
 ├─ domain/
 │  ├─ account/             # model / service / uuid（离线 UUID，Java 同算法）
+│  │                        # auth / oauth / callback（棱镜 Prism 在线账号：会话、授权页、回环回调）
 │  ├─ room/                # model / registry（状态机 + 多会话表）★ 多房间核心
 │  ├─ game/                # 扫描结果缓存
 │  ├─ settings/            # model / store / remote_meta
@@ -231,5 +235,11 @@ src/
 | B6 | 托盘重构 + 系统窗口动画 | 动画降级路径可复现 | 完成（**窗口内悬浮组件未做**，见下） |
 | B7 | 设置级联 + HMCL 主题 + 插件市场 6 类 | `pnpm build` 绿 + `cargo test --lib hmcl` 通过 | 完成（设置级联/独立窗口/6 类/市场/HMCL 导入/内置挂件；第三方 widget 运行时与市场服务器清单待接入） |
 | B8 | 内置引擎 + 陶瓦原生适配器 | `cargo test --lib` 绿；两个适配器都能建房/加入 | 完成（`engine/easytier` 产物表+SHA256 下载+进程/CLI 管理；陶瓦 Scaffolding 协议重写；旧 `terracotta.exe` 链路整体删除） |
+| B9 | 便携标记 + RootLayout + tracing + config.toml | `cargo test --lib portable` / `app_config` / `logging`；`check-arch` 绿 | 完成（`portable.flag` 兼容旧标记；`config.toml` 损坏隔离；日志 stderr+文件） |
+| B10 | Node Host 骨架 + Node LTS 运行时 | POC：冷启动 <500ms、ping p95 <20ms、崩溃 2s 内重启、退出无残留 | 进行中 |
+| B11 | Node 插件迁入 Host（manifest v2/沙箱/peer/widget） | e2e echo 插件；沙箱拒绝；旧 `process`/`bun` 回归 | 待做 |
+| B12 | 契约/SDK/界面/文档 | `pnpm build`；schema 校验；旧页面 smoke | 待做 |
+| B13 | 更新/.prev/hostRange/Win10 闸门/macOS 清理 | 故障注入 + 便携更新一次 | 待做 |
+| B14 | 删除 Bun/旧 Node 兼容层，收紧守卫 | 全量测试 + 打包 smoke + 真实更新 | 待做 |
 
 每批次独立可回滚，结束时 build 绿 + 该批次验收命令通过。
