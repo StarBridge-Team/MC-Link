@@ -8,6 +8,8 @@ import type {
   PluginGateway,
   PluginListQuery,
   PluginListResult,
+  PluginNodeHostStatus,
+  PluginNodeRuntimeStatus,
   PluginRuntimeStatus,
   RoutePlan,
 } from "./types";
@@ -95,6 +97,26 @@ export async function getPluginRuntime() {
  */
 export async function installPluginRuntime() {
   return invoke<string>("plugin_runtime_install");
+}
+
+/** Node Host 使用的 Node LTS 运行时状态（不联网、不拉起 Host）。 */
+export async function getPluginNodeRuntime() {
+  return invoke<PluginNodeRuntimeStatus>("plugin_node_runtime_status");
+}
+
+/** 安装/修复 Node LTS 运行时（下载 + SHA256 + 原子替换）。 */
+export async function installPluginNodeRuntime() {
+  return invoke<string>("plugin_node_runtime_install");
+}
+
+/** Node Host 状态（开关、协议、Node 版本、活跃 worker）。 */
+export async function getPluginNodeHost() {
+  return invoke<PluginNodeHostStatus>("plugin_node_host_status");
+}
+
+/** 重启 Node Host；未启动时会直接拉起。 */
+export async function restartPluginNodeHost() {
+  return invoke<PluginNodeHostStatus>("plugin_node_host_restart");
 }
 
 /**

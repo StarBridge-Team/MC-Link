@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mclink.local/schemas/plugin.schema.json",
+  "title": "MC Link 插件清单（plugin.json）",
+  "description": "清单 v1（Bun/process）与 v2（engine=host）的静态契约。运行时仍以 Rust 校验为准；本 schema 服务作者编辑器与 CI。",
+  "type": "object",
+  "required": ["id", "name", "version", "kind"],
+  "additionalProperties": true,
+  "properties": {
+    "manifestVersion": {
+      "type": "integer",
+      "enum": [1, 2],
+      "default": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+(\\.[a-z0-9_-]+)+$"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 96 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "kind": {
+      "type": "string",
+      "enum": ["adapter", "detector", "coupler", "bridge", "widget", "utility"]
+    },
+    "author": { "type": "string" },
+    "description": { "type": "string" },
+    "games": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": ["*"]
+    },
+    "platforms": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "methods": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "maxLength": 24 }
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "net_listen_local",
+          "net_listen_public",
+          "net_connect_local",
+          "net_connect_any",
+          "net_udp",
+          "net_nat_mapping",
+          "fs_read_game_dirs",
+          "fs_plugin_data",
+          "proc_spawn_self",
+          "proc_spawn_game",
+          "proc_inspect",
+          "registry_read",
+          "game_scan",
+          "peer_message",
+          "ui_notify"
+        ]
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": true,
+      "properties": {
+        "kind": { "type": "string", "enum": ["builtin", "process", "node"] },
+        "engine": { "type": "string", "enum": ["bun", "host"], "default": "bun" },
+        "entry": { "type": "string" },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "workdir": { "type": "string" },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "hostRange": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\s*(\\^|~|>=|<=|>|<|=)?\\s*[0-9xX*]"
+    },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fsRoots": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["pluginData", "pluginDir", "gameDirs"] }
+        },
+        "network": { "type": "string", "enum": ["declared"] },
+        "allowChildProcess": { "const": false }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_rpc_per_sec": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "max_frame_bytes": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "heartbeat_ms": { "type": "integer", "minimum": 500, "maximum": 60000 },
+        "idle_timeout_ms": { "type": "integer", "minimum": 2000, "maximum": 300000 },
+        "rpc_timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 300000 },
+        "max_auth_failures": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    },
+    "priority": { "type": "integer" },
+    "fallback": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9_-]+(\\.[a-z0-9_-]+)+$" }
+    },
+    "protocol_version": { "type": "integer", "const": 1 }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["runtime"],
+        "properties": {
+          "runtime": {
+            "required": ["engine"],
+            "properties": { "engine": { "const": "host" } }
+          }
+        }
+      },
+      "then": {
+        "required": ["manifestVersion", "hostRange", "sandbox"],
+        "properties": {
+          "manifestVersion": { "const": 2 },
+          "runtime": {
+            "required": ["kind", "engine", "entry"],
+            "properties": {
+              "kind": { "const": "node" },
+              "engine": { "const": "host" },
+              "entry": { "type": "string", "pattern": "\\.(cjs|js)$" }
+            }
+          },
+          "sandbox": {
+            "required": ["fsRoots", "network"],
+            "properties": {
+              "fsRoots": { "contains": { "const": "pluginData" } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["runtime"],
+        "properties": {
+          "runtime": {
+            "required": ["engine"],
+            "properties": {
+              "kind": { "const": "node" },
+              "engine": { "const": "bun" }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "runtime": {
+            "required": ["entry"],
+            "properties": {
+              "entry": { "type": "string", "pattern": "\\.(js|mjs|cjs)$" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

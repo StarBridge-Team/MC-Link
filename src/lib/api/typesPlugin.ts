@@ -256,6 +256,33 @@ export interface PluginRuntimeStatus {
   source: "installed" | "dev-override" | "missing" | string;
 }
 
+// ===== engine=host：Node LTS 运行时与 Host 状态（后端 node_host） =====
+
+/** Node Host 使用的 Node LTS 运行时。 */
+export interface PluginNodeRuntimeStatus {
+  installed: boolean;
+  version: string | null;
+  path: string | null;
+  /** `config.toml` 锁定的主版本。 */
+  pinnedVersion: string;
+  source: "installed" | "dev-override" | "missing" | string;
+}
+
+/** Node Host 进程状态（诊断界面）。 */
+export interface PluginNodeHostStatus {
+  /** `config.toml` 的总开关。 */
+  enabled: boolean;
+  /** Host 进程是否可用。 */
+  running: boolean;
+  hostPath: string;
+  nodePath: string | null;
+  nodeVersion: string | null;
+  protocol: number | null;
+  restarts: number;
+  lastError: string | null;
+  activePlugins: string[];
+}
+
 // ===== 社区数据（后端 community.rs） =====
 
 export interface CommunityContributor {

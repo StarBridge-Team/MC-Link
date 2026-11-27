@@ -184,6 +184,7 @@ src-tauri/src/
 ├─ engine/                 # 内置联机引擎 ★ 进程 / 下载 / 运行时管理，不参与能力路由
 │  └─ easytier/            # artifact / binary / provision / args / rpc / model
 ├─ plugin/                 # 保留，PluginKind 扩到 6 类
+│                           # engine=host 的 Node 插件经 node_host 调用（B11）
 ├─ window/                 # factory / widget / animation  ★ 全局窗口管理器
 ├─ mgr/                    # room（编排：调插件）/ account / settings / update / window
 ├─ commands/               # 按域拆分，一文件一域
@@ -236,9 +237,9 @@ src/
 | B7 | 设置级联 + HMCL 主题 + 插件市场 6 类 | `pnpm build` 绿 + `cargo test --lib hmcl` 通过 | 完成（设置级联/独立窗口/6 类/市场/HMCL 导入/内置挂件；第三方 widget 运行时与市场服务器清单待接入） |
 | B8 | 内置引擎 + 陶瓦原生适配器 | `cargo test --lib` 绿；两个适配器都能建房/加入 | 完成（`engine/easytier` 产物表+SHA256 下载+进程/CLI 管理；陶瓦 Scaffolding 协议重写；旧 `terracotta.exe` 链路整体删除） |
 | B9 | 便携标记 + RootLayout + tracing + config.toml | `cargo test --lib portable` / `app_config` / `logging`；`check-arch` 绿 | 完成（`portable.flag` 兼容旧标记；`config.toml` 损坏隔离；日志 stderr+文件） |
-| B10 | Node Host 骨架 + Node LTS 运行时 | POC：冷启动 <500ms、ping p95 <20ms、崩溃 2s 内重启、退出无残留 | 进行中 |
-| B11 | Node 插件迁入 Host（manifest v2/沙箱/peer/widget） | e2e echo 插件；沙箱拒绝；旧 `process`/`bun` 回归 | 待做 |
-| B12 | 契约/SDK/界面/文档 | `pnpm build`；schema 校验；旧页面 smoke | 待做 |
+| B10 | Node Host 骨架 + Node LTS 运行时 | POC：冷启动 <500ms、ping p95 <20ms、崩溃 2s 内重启、退出无残留 | 完成（`node_host/{runtime,supervisor,rpc}`；e2e 起系统 Node 跑 echo 插件） |
+| B11 | Node 插件迁入 Host（manifest v2/沙箱/peer/widget） | e2e echo 插件；沙箱拒绝；旧 `process`/`bun` 回归 | 完成（`Provider::Host`；worker fork + CJS 钩子 + Permission Model；Rust 仍是权限权威） |
+| B12 | 契约/SDK/界面/文档 | `pnpm build`；schema 校验；旧页面 smoke | 完成（`schemas/plugin.schema.json` + `check:plugin-schema`；`sdk/host`；设置页 Node Host 诊断） |
 | B13 | 更新/.prev/hostRange/Win10 闸门/macOS 清理 | 故障注入 + 便携更新一次 | 待做 |
 | B14 | 删除 Bun/旧 Node 兼容层，收紧守卫 | 全量测试 + 打包 smoke + 真实更新 | 待做 |
 

@@ -129,13 +129,20 @@ Tauri 2 + Vue 3 + TypeScript 桌面客户端（`src/` + `src-tauri/`），外加
     （`ui/WidgetLayer.vue`）+ 背景音视频控制面板
 - 会话命令为 `room_prepare / room_start_host / room_join / room_leave / room_snapshot /
   room_refresh / room_list`；`connect_*` 只剩扫描与缓存查询
-- **待做**：`widget` 类插件的**运行时**（第三方挂件/页面注入与沙箱）、插件市场的服务器清单
-  与真实插件包、设置级联的"跨分区字段继承"（当前只到优先级去重）、`zh-TW` 文案
-- 已就绪、可直接复用：插件系统后端（8 命令 + 回环网关 + 权限）、内置联机引擎
-  （`engine/easytier`：产物表 + SHA256 校验下载 + 进程/CLI 管理）、自动更新全链路、
-  OOBE 后端与界面、i18n 基础设施（现有 `zh-CN` / `en-US`，0.6.x 要补 `zh-TW`）、
-  `@m3e/web` 前端外壳
-- 已知缺口：第三方 `widget` / `page` 插件尚无沙箱运行时；检测类/耦合类插件只有接口与路由，无内置实现
+- **B9–B12 已完成**：
+  - B9：便携标记 / `RootLayout` / `tracing` / `config.toml`
+  - B10：`node_host/`（Node LTS 运行时 + supervisor + stdio NDJSON RPC）+ `src-tauri/node-host/`
+  - B11：清单 v2（`manifestVersion` / `engine` / `hostRange` / `sandbox`）、`Provider::Host`、
+    worker fork + CJS 钩子 + Node Permission Model、peer 中转、widget 透传、`process`/Bun 双轨兼容
+  - B12：`schemas/plugin.schema.json` + `pnpm check:plugin-schema`、`sdk/host`、设置页
+    Node Host 诊断（`plugin_node_host_status` / `plugin_node_host_restart`）、文档收口
+- **待做（B13/B14）**：`.prev` 故障注入、hostRange 禁用提示、Win10 闸门、macOS 清理、
+  更新停止顺序；删除 Bun/旧 Node 兼容层
+- 其它待做：`widget` 类插件的第三方运行时（当前 host 轨道已能返回声明式视图）、插件市场
+  的服务器清单与真实插件包、设置级联的"跨分区字段继承"（当前只到优先级去重）、`zh-TW` 文案
+- 已知缺口（B11 边界）：`native.game.launch` 在 engine=host v1 返回 `not_supported`；
+  `sandbox.fsRoots` 的 `gameDirs` 暂无安装目录来源；检测类/耦合类插件只有接口与路由，
+  无内置实现
 
 ## 8. 插件网关重构（B9–B14，2026-11-27 起）
 
@@ -146,8 +153,9 @@ Tauri 2 + Vue 3 + TypeScript 桌面客户端（`src/` + `src-tauri/`），外加
    `process` 插件继续走现有路径；不得把房间/设置/更新/账号权威搬到 Node。
 2. **信任与权限的权威在 Rust**。Host 只接收 Rust 下发的描述符，并在代理层做第二次
    检查；不得让 Host 自行判定验签、信任等级或用户授权。
-3. **stdout 只走协议帧**。Rust 日志用 `tracing` 写 stderr/文件；Host 日志用 `pino` 写
-   stderr。新增模块禁止 `println!`/`eprintln!`（`scripts/check-arch.mjs` 已拦）。
+3. **stdout 只走协议帧**。Rust 日志用 `tracing` 写 stderr/文件；Host 日志用 pino 的
+   JSON 行格式写 stderr（`node-host/log.cjs` 为零依赖实现）。新增模块禁止
+   `println!`/`eprintln!`（`scripts/check-arch.mjs` 已拦）。
 4. **Rust ↔ Host 协议**：stdio、换行分隔 JSON、UTF-8 无 BOM；帧上限 4 MiB；请求按 `id`
    关联并带超时。协议破坏性变更必须升版本并同步 `docs/plugin-gateway-reload.md`。
 5. **不新增第二个前端 IPC 出口**。插件 widget 仍走声明式视图 + 现有 Tauri 命令；

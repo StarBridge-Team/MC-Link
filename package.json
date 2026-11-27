@@ -17,6 +17,7 @@
     "flatpak:repo": "node scripts/flatpak-repo.mjs",
     "licenses": "node scripts/gen-licenses.mjs",
     "licenses:check": "node scripts/gen-licenses.mjs --check",
+    "check:plugin-schema": "node scripts/check-plugin-schema.mjs",
     "signer:generate": "node scripts/gen-signer.mjs",
     "signer:sync": "node scripts/gen-signer.mjs --sync",
     "pack:plugin": "node scripts/pack-plugin.mjs"

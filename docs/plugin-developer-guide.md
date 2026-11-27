@@ -137,21 +137,24 @@ integrity.sig      # 对清单的 minisign 签名（--no-sign 时没有）
 - Windows 上以 `CREATE_NO_WINDOW` 启动，不需要写 `#![windows_subsystem = "windows"]`。
 - 若清单 `args` 里已含 `{token_file}`，核心不再自动追加 `--mclink-session`。
 
-### 1.4 两条轨道怎么选
+### 1.4 三条轨道怎么选
 
-| | `runtime.kind = "process"` | `runtime.kind = "node"` |
-|---|---|---|
-| 交付物 | 原生可执行文件（Rust / Go / Zig / C++） | `.js` / `.mjs` / `.cjs` 脚本 |
-| 入口 | `bin/x.exe` | `dist/main.js`（**不接受 `.ts`**） |
-| 运行时 | 无（只依赖系统组件） | 核心提供的共享 Bun，**版本由核心锁定** |
-| 体积 | 通常 1–5 MB | 几十 KB ~ 1 MB |
-| 适合 | 打洞、协议实现等需要原生 socket 的场景 | 业务编排、数据处理、快速迭代 |
+| | `process` | `node` + `engine=bun` | `node` + `engine=host` |
+|---|---|---|---|
+| 交付物 | 原生可执行文件（Rust / Go / Zig / C++） | `.js` / `.mjs` / `.cjs` 脚本 | CJS `.js` / `.cjs` + `apply(ctx)` |
+| 入口 | `bin/x.exe` | `dist/main.js`（**不接受 `.ts`**） | `dist/main.cjs` |
+| 运行时 | 无（只依赖系统组件） | 核心提供的共享 Bun，**版本由核心锁定** | 核心提供的官方 Node LTS |
+| 连接 | 回环 WS + PSK | 回环 WS + PSK | fork IPC（无端口/无 PSK） |
+| 体积 | 通常 1–5 MB | 几十 KB ~ 1 MB | 几十 KB ~ 1 MB |
+| 适合 | 打洞、协议实现等需要原生 socket 的场景 | 业务编排、需要 `child_process`/HTTP 的旧插件 | 新插件、需要统一 fs/net 代理与 worker 隔离 |
 
 Node 轨道的可执行文件是**核心安装的**，不在你的插件目录里：
 
 ```text
-<data_dir>/Runtime/bun.exe        # 由核心下载并 SHA256 校验
-<data_dir>/Runtime/bun.json       # 版本记录
+<data_dir>/Runtime/bun.exe            # 旧轨道，由核心下载并 SHA256 校验
+<data_dir>/Runtime/bun.json
+<data_dir>/Runtime/node/<major>/      # engine=host 的官方 Node LTS
+<data_dir>/Runtime/node/<major>/node.json
 ```
 
 时机由核心决定，**你不需要（也无法）管理**：
@@ -160,13 +163,14 @@ Node 轨道的可执行文件是**核心安装的**，不在你的插件目录�
 |---|---|
 | 应用启动 | 若"存在已启用的 Node 插件"且运行时缺失，后台静默安装（不阻塞启动） |
 | 首次拉起 | 若届时仍缺失，在拉起前阻塞安装一次（并发调用会被串行化，只下一份） |
-| 手动 | 用户在设置里点"安装运行时"（`plugin_runtime_install`） |
+| 手动 | 用户在设置里点"安装运行时"（Bun：`plugin_runtime_install`；Host：`plugin_node_runtime_install`） |
 
 安装过程中核心会广播 `plugin-event { type: "runtime", state, version, message }`，
 界面据此展示进度。**不要**在插件里自带 Node/Bun，也不要要求用户装——那会让
 "插件体积"和"运行时矩阵"同时失控。
 
-开发期可以用 `MC_LINK_BUN` 指向你本机的 bun（核心会打日志提示；发行版行为不变）。
+开发期可以用 `MC_LINK_BUN` / `MC_LINK_NODE` 指向你本机的运行时（核心会打日志提示；
+发行版行为不变）。
 
 ---
 
@@ -370,6 +374,46 @@ serde_json = "1"
 | 上下文 | `core.context.update` 的解析与订阅 |
 
 仍然要你自己做的：业务逻辑、长连接管理、持久化（写自己的插件目录）。
+
+### 2.8 `engine=host` 轨道（B11）
+
+`runtime.engine = "host"` 的 Node 插件**不连 WebSocket**，由核心的 Node Host 用
+`child_process.fork` 拉起 worker；入口是 **CJS**，导出 `apply(ctx, config)`。
+完整契约与类型见 [`sdk/host/README.md`](../sdk/host/README.md) 与
+[`sdk/host/index.d.ts`](../sdk/host/index.d.ts)。
+
+```json
+{
+  "manifestVersion": 2,
+  "runtime": { "kind": "node", "engine": "host", "entry": "dist/main.cjs" },
+  "hostRange": ">=0.6.0 <0.7.0",
+  "sandbox": { "fsRoots": ["pluginData"], "network": "declared" }
+}
+```
+
+```js
+module.exports = {
+  async apply(ctx, config) {
+    ctx.handle("adapter.init", async () => ({ ready: true }));
+    ctx.onPeer("room.directory", async () => ({ rooms: [] }));
+    ctx.emit("adapter.state", { phase: "idle" });
+    return () => {};
+  },
+};
+```
+
+与旧轨道的差异：
+
+| 事项 | `engine=host` | 旧 `engine=bun` |
+|---|---|---|
+| 入口 | CJS `.cjs` / `.js`，`apply(ctx)` | `.js/.mjs/.cjs`，`Plugin.connectFromArgs()` |
+| 连接 | fork IPC（无端口、无 PSK） | 回环 WS + PSK |
+| 权限 | Rust + Host 双侧判定 | Rust 侧判定 |
+| 文件 | `fs` 代理 + Permission Model | 无统一落点 |
+| 子进程 | 默认拒绝 | `child_process` 可用 |
+| 网络 | `net` / `dgram` 代理，拒绝 `http(s)`/`tls` | 无统一代理 |
+
+`hostRange` 不兼容时插件会被禁用并提示；升级核心后要重新确认区间。
 
 ---
 
@@ -765,17 +809,20 @@ function seal(msg, seq) {
 |---|---|
 | 进程型插件（`runtime.kind = "process"`） | ✅ 可用 |
 | Node 型插件（`runtime.kind = "node"`，共享 Bun） | ✅ 可用（运行时需先安装，见 §1.4） |
-| 回环 WebSocket + PSK 握手 + AES-GCM 会话 | ✅ 可用 |
+| `engine=host` Node 插件（Node Host + fork worker） | ✅ 可用；CJS `apply(ctx)`，见 §2.8 与 [`sdk/host`](../sdk/host) |
+| 清单 v2（`manifestVersion` / `hostRange` / `sandbox`） | ✅ 可用；schema 见 [`schemas/plugin.schema.json`](../schemas/plugin.schema.json) |
+| 回环 WebSocket + PSK 握手 + AES-GCM 会话 | ✅ 可用（`engine=bun` / `process`） |
 | 适配器 / 探测器 / 耦合器的调用链路 | ✅ 可用 |
-| 插件间通信（`core.peer.*`） | ✅ 可用 |
-| 官方 SDK（Rust / JavaScript） | ✅ 可用，见 [`sdk/rust`](../sdk/rust) 与 [`sdk/node`](../sdk/node) |
+| 插件间通信（`core.peer.*`） | ✅ 可用；Host 跨轨道经 Rust 中转 |
+| 官方 SDK（Rust / JavaScript / Host 类型） | ✅ 可用，见 [`sdk/rust`](../sdk/rust)、[`sdk/node`](../sdk/node) 与 [`sdk/host`](../sdk/host) |
 | PSK 通过会话文件交付 | ✅ 可用（见 §2.1） |
 | 插件包安装器 + `integrity` 打包签名工具 | ✅ 可用：`pnpm pack:plugin` + `plugin_install_file`（见 §1.2.1） |
 | `widget` 挂件运行时（声明式视图 + 动作回传 + 前端宿主） | ✅ 核心与前端宿主已可用（见 §3.4）；具体页面摆放随插件管理页推进 |
 | `bridge` / `utility` 的调用路径 | ❌ 无调用点 |
 | `detector.watch.start/stop`、`coupler.launch`、`adapter.probe`、`adapter.install` | ❌ 已定名，核心不调用 |
+| `native.game.launch`（engine=host） | ❌ v1 返回 `not_supported`；耦合类插件继续走 `process`/Bun |
 | 插件数据目录 | ✅ `<data_dir>/PluginData/<id>/`，路径在会话文件的 `data_dir` 字段 |
-| OS 级沙箱（AppContainer / 受限令牌） | ❌ 未实现 |
+| OS 级沙箱（AppContainer / 受限令牌） | ❌ 未实现；Host 的 fs/net 代理是"能力代理" |
 | 官方 CLI（`init` / `check` / `sign` 套件） | ❌ 只有打包脚本 `scripts/pack-plugin.mjs` |
 
 ---
@@ -786,4 +833,5 @@ function seal(msg, seq) {
 |---|---|
 | [`插件系统设计.md`](../插件系统设计.md) | 核心侧：协议细节、安全模型、路由与多游戏架构 |
 | [`插件开发规范.md`](../插件开发规范.md) | 作者侧工程约束：体积预算、依赖限制、发布流程 |
+| [`schemas/plugin.schema.json`](../schemas/plugin.schema.json) | 清单 v1/v2 的 JSON Schema（编辑器提示 + `pnpm check:plugin-schema`） |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 0.6.x 整体分层与批次状态 |

@@ -106,8 +106,11 @@ Windows 最低版本：`10.0.17763`。安装器与启动期各做一次检查；
 ### 5.1 Rust ↔ Node Host
 
 - 传输：子进程 `stdin`/`stdout`，**换行分隔 JSON**（NDJSON），UTF-8、无 BOM。
-- `stdout` 只允许协议帧；Host 的日志用 `pino` 写 `stderr`，Rust 的日志用 `tracing`
-  写 stderr/文件。任何 `console.log` 都会让帧解析失败。
+- `stdout` 只允许协议帧；Host 的日志用 pino 的 **JSON 行格式** 写 `stderr`，Rust 的日志用
+  `tracing` 写 stderr/文件。任何 `console.log` 都会让帧解析失败。
+  > 实现说明（B11）：Host 是 Tauri resource 里的单文件脚本，运行时没有 `node_modules`，
+  > 因此 `node-host/log.cjs` **零依赖**输出与 pino 相同的字段（`level` 数字、`time`、
+  > `pid`、`msg`）。读取端只按 JSON 行解析，后续换真 pino 不需要改 Rust。
 - 帧上限 4 MiB；请求/响应按 `id` 关联；默认超时 30 s；并发上限 128。
 - 协议版本不匹配：Host 以退出码 2 退出；Rust 报 `host-incompatible`，不重试。
 
@@ -174,7 +177,7 @@ version = 1
 level = "info"
 file = true
 [node_host]
-enabled = false
+enabled = true
 node_version = "24"
 max_restarts = 5
 request_timeout_ms = 30000
@@ -202,6 +205,11 @@ max_inflight = 32
 便携标记：`portable.flag`，内容固定 `MCLINK-PORTABLE-V1`，必须是普通文件（拒绝符号
 链接）。旧 `data/`、`portable.txt`、`portable` 继续识别并给迁移提示。
 
+Node 运行时由资源服务器下发清单 `runtime/node/<os>/manifest.json`
+（`version` / `urls` / `sha256` / `size`），压缩包只接受 `.zip` 或 `.tar.gz`
+（Windows 官方 zip；Linux 打包时转成 tar.gz）。安装到
+`Runtime/node/<主版本>/`，旧目录先改名为 `<主版本>.prev`，失败自动恢复。
+
 ## 9. 批次与验收
 
 | 批次 | 内容 | 验收 |
@@ -214,6 +222,26 @@ max_inflight = 32
 | B14 | 删除 Bun/旧 Node 兼容层，收紧守卫 | 全量测试 + 打包 smoke + 真实更新 |
 
 B10 是 Go/No-Go：未达标则停止 B11，只保留 B9/B13 的加固，Node 轨道继续用现状。
+
+### 9.1 实施状态（2026-11-27）
+
+| 批次 | 状态 | 落地 |
+|---|---|---|
+| B9 | 完成 | `portable` / `bootstrap` / `logging` / `config.toml` |
+| B10 | 完成 | `src-tauri/src/node_host`（runtime/supervisor/rpc）+ `src-tauri/node-host`；`node_host::tests` 覆盖冷启动/崩溃重启/退出清场。**ping p95 尚未在目标机采样**，B13 的故障注入一并补测 |
+| B11 | 完成 | 清单 v2、`Provider::Host`、worker fork + CJS 钩子沙箱、peer 中转、widget 透传、旧 `process`/Bun 轨道保留 |
+| B12 | 完成 | `schemas/plugin.schema.json`、`scripts/check-plugin-schema.mjs`、`sdk/host`、设置页 Node Host 诊断、`插件系统设计.md` / 开发者指南 / 开发规范 |
+| B13 | 待做 | `.prev` 回滚已有基础（Node 运行时安装会写 `<major>.prev`），hostRange 闸门/更新停止顺序/Win10 闸门仍需专项 |
+| B14 | 待做 | 删除 Bun 兼容层 |
+
+已知边界（与 B11 验收一致）：
+
+- `native.game.launch` 在 engine=host v1 返回 `not_supported`，耦合类插件继续走
+  `process`/Bun 轨道；开放它需要先把"游戏画像 → 可执行文件"的校验补齐。
+- `sandbox.fsRoots` 里的 `gameDirs` 目前解析为空数组：扫描结果（`LocalGameFound`）
+  只有进程名，没有安装目录；B13 与游戏目录登记一起补。
+- Host 的 peer 中转：Node↔Node 若目标在本 Host 已启动则本地投递；跨轨道与广播经
+  Rust 中枢（`skipHost` 避免重复投递）。
 
 ## 10. 明确不做
 
