@@ -153,8 +153,8 @@ fn publish(
     topic: &str,
     data: Value,
 ) {
-    let sessions = collect_publish_targets(inner, from, to);
-    if sessions.is_empty() {
+    let targets = collect_publish_targets(inner, from, to);
+    if targets.is_empty() {
         // 常见原因不是"崩了"，而是目标没声明 `peer_message` 或没连上——
         // 两种都只影响这一次投递，不该升级成错误。
         eprintln!(
@@ -163,10 +163,23 @@ fn publish(
         return;
     }
     let payload = json!({ "from": from, "topic": topic, "data": data });
-    for (id, session) in sessions {
+    for (id, provider) in targets {
         // 目标侧收到的固定是 `peer.event` 事件，主题与方法名都在载荷里
-        if let Err(e) = session.notify(PEER_EVENT, payload.clone()) {
-            eprintln!("[插件] peer.publish 投递失败（to={id}）: {}", e.message);
+        let sent = match &provider {
+            Provider::Remote(session) => session.notify(PEER_EVENT, payload.clone()).is_ok(),
+            Provider::Host(host) => {
+                host.host.notify_peer_event(
+                    &host.plugin_id,
+                    from,
+                    topic,
+                    payload.get("data").cloned().unwrap_or(Value::Null),
+                );
+                true
+            }
+            Provider::Builtin(_) => false,
+        };
+        if !sent {
+            eprintln!("[插件] peer.publish 投递失败（to={id}）");
         }
     }
 }
@@ -179,16 +192,18 @@ fn collect_publish_targets(
     inner: &Arc<super::Inner>,
     from: &str,
     to: Option<&str>,
-) -> Vec<(String, Arc<crate::plugin::session::SessionHandle>)> {
+) -> Vec<(String, Provider)> {
     let allowed = allowed_targets(inner, from, to);
     let mut out = Vec::new();
     if let Ok(providers) = inner.providers.read() {
         for (id, provider) in providers.iter() {
-            let Provider::Remote(session) = provider else { continue };
-            if session.is_closed() || !allowed.contains(id) {
+            if !provider.is_available() || !allowed.contains(id) {
                 continue;
             }
-            out.push((id.clone(), session.clone()));
+            if matches!(provider, Provider::Builtin(_)) {
+                continue;
+            }
+            out.push((id.clone(), provider.clone()));
         }
     }
     out
@@ -271,11 +286,11 @@ pub(super) async fn relay_call(
         manager.peer_launch(&request.to).await?;
     }
 
-    // 重新取会话（拉起完成后才存在）
-    let session = remote_session(inner, &request.to).ok_or_else(|| {
+    // 重新取提供者（拉起完成后才存在）
+    let provider = provider_of(inner, &request.to).ok_or_else(|| {
         ErrorInfo::new(
             error_code::UNAVAILABLE,
-            format!("目标插件 {} 会话不可用", request.to),
+            format!("目标插件 {} 提供者不可用", request.to),
         )
     })?;
 
@@ -290,7 +305,7 @@ pub(super) async fn relay_call(
     // 超时取**发起方**声明的值：目标自己的 `rpc_timeout_ms` 只是它的上限，
     // 不该让 A 的 3 秒调用被 B 的 30 秒配置拖住。
     let timeout = request.timeout();
-    match tokio::time::timeout(timeout, session.call(PEER_CALL, payload)).await {
+    match tokio::time::timeout(timeout, provider.invoke(PEER_CALL, payload)).await {
         Ok(result) => result,
         Err(_) => Err(ErrorInfo::new(
             error_code::TIMEOUT,
@@ -308,17 +323,11 @@ fn provider_available(inner: &Arc<super::Inner>, plugin_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn remote_session(
-    inner: &Arc<super::Inner>,
-    plugin_id: &str,
-) -> Option<Arc<crate::plugin::session::SessionHandle>> {
+fn provider_of(inner: &Arc<super::Inner>, plugin_id: &str) -> Option<Provider> {
     inner
         .providers
         .read()
         .ok()
         .and_then(|m| m.get(plugin_id).cloned())
-        .and_then(|p| match p {
-            Provider::Remote(s) if !s.is_closed() => Some(s),
-            _ => None,
-        })
+        .filter(Provider::is_available)
 }

@@ -301,6 +301,8 @@ pub fn needed_by_enabled_plugins(records: &[crate::plugin::registry::PluginRecor
         record.enabled
             && record.trust.is_runnable()
             && record.manifest.runtime.kind == crate::plugin::manifest::RuntimeKind::Node
+            && record.manifest.runtime.engine
+                == crate::plugin::manifest::RuntimeEngine::Bun
     })
 }
 

@@ -6,14 +6,18 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::plugin::permission::Permission;
 
 // 展示维度的归一化（工作方式/平台/标签）单独成模块：它们与结构校验是两条路，
 // 混在一起会让"哪条该严格"变得难以判断。这里再导出，调用方路径保持不变。
+mod engine;
 mod normalize;
+mod paths;
+pub use engine::{RuntimeEngine, SandboxSpec};
 pub use normalize::*;
+pub use paths::*;
 
 /// 清单文件名。
 pub const MANIFEST_FILE: &str = "plugin.json";
@@ -113,6 +117,9 @@ impl RuntimeKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeSpec {
     pub kind: RuntimeKind,
+    /// Node 轨道走哪套执行引擎；非 Node 轨道忽略。
+    #[serde(default)]
+    pub engine: RuntimeEngine,
     /// 相对于插件目录的可执行文件路径（`Process` 必填）。
     #[serde(default)]
     pub entry: Option<String>,
@@ -131,6 +138,7 @@ impl Default for RuntimeSpec {
     fn default() -> Self {
         Self {
             kind: RuntimeKind::Builtin,
+            engine: RuntimeEngine::Bun,
             entry: None,
             args: Vec::new(),
             workdir: None,
@@ -237,6 +245,9 @@ impl LimitsSpec {
 /// 插件清单。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
+    /// 清单结构版本。缺省 1（旧清单）；engine=host 必须为 2。
+    #[serde(default = "default_manifest_version", rename = "manifestVersion")]
+    pub manifest_version: u32,
     /// 唯一 ID，反向域名风格，如 `dev.mclink.terracotta`。
     pub id: String,
     /// 展示名。
@@ -274,6 +285,12 @@ pub struct PluginManifest {
     pub runtime: RuntimeSpec,
     #[serde(default)]
     pub limits: LimitsSpec,
+    /// Node Host 轨道的核心版本区间（如 `">=0.6.0 <0.7.0"`）。engine=host 必填。
+    #[serde(default, rename = "hostRange")]
+    pub host_range: Option<String>,
+    /// worker 沙箱声明；engine=host 时生效。
+    #[serde(default)]
+    pub sandbox: SandboxSpec,
     /// 优先级，数值越大越先被路由选中。
     #[serde(default)]
     pub priority: i32,
@@ -283,6 +300,10 @@ pub struct PluginManifest {
     /// 清单要求的协议版本。
     #[serde(default = "default_protocol_version")]
     pub protocol_version: u16,
+}
+
+fn default_manifest_version() -> u32 {
+    1
 }
 
 fn default_protocol_version() -> u16 {
@@ -309,6 +330,16 @@ impl PluginManifest {
 
     /// 规范化：填充默认值、去重。
     pub fn normalize(&mut self) {
+        if self.manifest_version == 0 {
+            self.manifest_version = 1;
+        }
+        if let Some(range) = self.host_range.as_mut() {
+            *range = range.trim().to_string();
+            if range.is_empty() {
+                self.host_range = None;
+            }
+        }
+        self.sandbox.normalize();
         if self.games.is_empty() {
             self.games.push("*".to_string());
         }
@@ -326,6 +357,12 @@ impl PluginManifest {
         if self.name.trim().is_empty() {
             return Err("清单缺少 name".to_string());
         }
+        if self.manifest_version > 2 {
+            return Err(format!(
+                "清单 manifestVersion={} 高于当前客户端支持的 2",
+                self.manifest_version
+            ));
+        }
         if self.version.trim().is_empty() || self.version.len() > 32 {
             return Err("清单 version 非法".to_string());
         }
@@ -336,6 +373,9 @@ impl PluginManifest {
                 crate::plugin::protocol::PROTOCOL_VERSION
             ));
         }
+        // Host 的入口/区间/沙箱规则先跑：`.ts` 这类输入应当得到"Host 只收 CJS"
+        // 的明确提示，而不是笼统的"node 入口扩展名不对"。
+        self.validate_engine()?;
         if self.runtime.kind == RuntimeKind::Process {
             let entry =
                 self.runtime.entry.as_deref().ok_or_else(|| {
@@ -373,6 +413,58 @@ impl PluginManifest {
         Ok(())
     }
 
+    /// Host 引擎专属校验（engine=bun 时是空操作）。
+    fn validate_engine(&self) -> Result<(), String> {
+        if self.runtime.engine != RuntimeEngine::Host {
+            return Ok(());
+        }
+        if self.runtime.kind != RuntimeKind::Node {
+            return Err("engine=host 只能用于 runtime.kind=node 的插件".to_string());
+        }
+        if self.manifest_version < 2 {
+            return Err("engine=host 需要 manifestVersion=2".to_string());
+        }
+        let entry = self
+            .runtime
+            .entry
+            .as_deref()
+            .ok_or_else(|| "engine=host 必须指定 runtime.entry".to_string())?;
+        if !is_host_entry(entry) {
+            return Err(format!(
+                "engine=host v1 只支持 CJS 入口（.js/.cjs，不支持 .mjs）: {entry}"
+            ));
+        }
+        let range = self
+            .host_range
+            .as_deref()
+            .ok_or_else(|| "engine=host 必须声明 hostRange（如 \">=0.6.0 <0.7.0\"）".to_string())?;
+        crate::plugin::version_range::satisfies("0.0.0", range)
+            .map_err(|e| format!("hostRange 非法: {e}"))?;
+        self.sandbox.validate()?;
+        if self.limits.max_frame_bytes > crate::plugin::protocol::MAX_FRAME_BYTES {
+            return Err(format!(
+                "engine=host 的帧上限不能超过 {} 字节（当前 {}）",
+                crate::plugin::protocol::MAX_FRAME_BYTES,
+                self.limits.max_frame_bytes
+            ));
+        }
+        Ok(())
+    }
+
+    /// 该插件的 `hostRange` 是否允许指定的核心版本。
+    ///
+    /// 返回 `Err` 表示清单写坏了（语法错误），`Ok(false)` 表示正常的版本不兼容。
+    pub fn host_compatible(&self, app_version: &str) -> Result<bool, String> {
+        if self.runtime.engine != RuntimeEngine::Host {
+            return Ok(true);
+        }
+        let range = self
+            .host_range
+            .as_deref()
+            .ok_or_else(|| "engine=host 插件缺少 hostRange".to_string())?;
+        crate::plugin::version_range::satisfies(app_version, range)
+    }
+
     /// 该插件是否覆盖指定游戏。
     pub fn covers_game(&self, game_id: &str) -> bool {
         self.games
@@ -394,81 +486,5 @@ impl PluginManifest {
     }
 }
 
-/// 判断是否为 Node 入口脚本（扩展名大小写不敏感）。
-///
-/// 只认这三种扩展名：`.ts` 也能被 Bun 直接跑，但我们**刻意不支持**——发布包里的
-/// TypeScript 会让"用户机器上跑的到底是什么"变得不确定（Bun 版本一变，转译规则就变）。
-/// 作者应当在构建期用 `bun build` 产出 `.js`。
-pub fn is_node_script(entry: &str) -> bool {
-    let lower = entry.trim().to_ascii_lowercase();
-    [".js", ".mjs", ".cjs"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-/// 校验插件 ID：小写字母、数字、点、短横线、下划线；至少两段。
-pub fn validate_plugin_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.len() > 96 {
-        return Err("插件 ID 长度非法".to_string());
-    }
-    if !id.contains('.') {
-        return Err(format!("插件 ID 必须是反向域名风格（至少两段）: {}", id));
-    }
-    let ok = id
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
-    if !ok {
-        return Err(format!("插件 ID 含非法字符: {}", id));
-    }
-    if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
-        return Err(format!("插件 ID 点号位置非法: {}", id));
-    }
-    Ok(())
-}
-
-/// 判断是否为不越界的相对路径。
-///
-/// 拒绝绝对路径、盘符前缀、`..` 以及路径分隔符混合等一切可能逃逸插件目录的写法。
-///
-/// # 为什么显式识别盘符而不是只靠 `is_absolute()`
-///
-/// `is_absolute()` 跟随**编译平台**：Linux 上 `Path::new("C:/evil.exe")` 不是绝对路径，
-/// `C:` 只是个普通文件名组件，于是会**通过**校验。同一份清单在 Windows 与 Linux
-/// 构建下被解释成不同结果 —— 审计记录过的"平台相关行为漂移"。
-/// 这里改为按字符串直接拒绝，判定在所有平台一致。
-pub fn is_safe_relative_path(p: &str) -> bool {
-    let p = p.trim();
-    if p.is_empty() {
-        return false;
-    }
-
-    // Windows 盘符：`C:` / `C:/` / `C:\`
-    let bytes = p.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return false;
-    }
-    // UNC：`\\server\share` 或 `//server/share`
-    if p.starts_with(r"\\") || p.starts_with("//") {
-        return false;
-    }
-    // 反斜杠一律拒绝（合法相对路径只用 `/`）
-    if p.contains('\\') {
-        return false;
-    }
-
-    let path = Path::new(p);
-    if path.is_absolute() {
-        return false;
-    }
-    for comp in path.components() {
-        match comp {
-            Component::Normal(_) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-#[cfg(test)]
 #[path = "manifest_tests.rs"]
 mod tests;

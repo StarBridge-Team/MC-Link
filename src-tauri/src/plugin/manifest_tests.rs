@@ -230,3 +230,91 @@ fn parses_platforms_methods_and_tags() {
     );
     assert_eq!(normalize_tags(&m.tags), vec!["低延迟".to_string()]);
 }
+
+fn host_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "manifestVersion": 2,
+        "id": "dev.example.host",
+        "name": "Host 示例",
+        "version": "1.0.0",
+        "kind": "adapter",
+        "hostRange": ">=0.6.0 <0.7.0",
+        "permissions": ["net_connect_any"],
+        "runtime": { "kind": "node", "engine": "host", "entry": "dist/main.cjs" },
+        "sandbox": { "fsRoots": ["pluginData", "pluginDir"], "network": "declared" },
+        "limits": { "max_rpc_per_sec": 32, "rpc_timeout_ms": 30000 }
+    })
+}
+
+#[test]
+fn host_manifest_v2_parses_and_checks_range() {
+    let m = PluginManifest::parse(&host_manifest().to_string()).unwrap();
+    assert_eq!(m.manifest_version, 2);
+    assert_eq!(m.runtime.engine, RuntimeEngine::Host);
+    assert_eq!(m.sandbox.fs_roots, vec!["pluginData", "pluginDir"]);
+    assert!(m.host_compatible("0.6.0").unwrap());
+    assert!(!m.host_compatible("0.7.0").unwrap());
+}
+
+#[test]
+fn host_engine_requires_v2_range_and_cjs_entry() {
+    for (key, value, needle) in [
+        ("manifestVersion", serde_json::json!(1), "manifestVersion"),
+        ("hostRange", serde_json::json!(null), "hostRange"),
+        ("hostRange", serde_json::json!(">=0.6.0 || <0.7.0"), "hostRange"),
+    ] {
+        let err = parse(host_manifest(), |v| v[key] = value).unwrap_err();
+        assert!(err.contains(needle), "{key} → {err}");
+    }
+
+    for entry in ["dist/main.mjs", "dist/main.ts", "dist/main.exe"] {
+        let err = parse(host_manifest(), |v| v["runtime"]["entry"] = entry.into()).unwrap_err();
+        assert!(err.contains("CJS"), "{entry} → {err}");
+    }
+}
+
+#[test]
+fn host_sandbox_rejects_unknown_roots_and_child_process() {
+    let err = parse(host_manifest(), |v| {
+        v["sandbox"]["fsRoots"] = serde_json::json!(["pluginData", "C:/Windows"])
+    })
+    .unwrap_err();
+    assert!(err.contains("fsRoots"), "{err}");
+
+    let err = parse(host_manifest(), |v| {
+        v["sandbox"]["allowChildProcess"] = serde_json::json!(true)
+    })
+    .unwrap_err();
+    assert!(err.contains("allowChildProcess"), "{err}");
+
+    let err = parse(host_manifest(), |v| {
+        v["sandbox"]["fsRoots"] = serde_json::json!(["pluginDir"])
+    })
+    .unwrap_err();
+    assert!(err.contains("pluginData"), "{err}");
+
+    let err = parse(host_manifest(), |v| {
+        v["sandbox"]["network"] = serde_json::json!("open")
+    })
+    .unwrap_err();
+    assert!(err.contains("network"), "{err}");
+}
+
+#[test]
+fn host_engine_requires_node_runtime_kind() {
+    let err = parse(host_manifest(), |v| {
+        v["runtime"]["kind"] = "process".into();
+        v["runtime"]["entry"] = "bin/plugin.exe".into();
+    })
+    .unwrap_err();
+    assert!(err.contains("runtime.kind=node"), "{err}");
+}
+
+/// 旧清单（没有 manifestVersion / engine）必须继续按 Bun 轨道加载。
+#[test]
+fn legacy_manifest_defaults_to_bun_engine() {
+    let m = parse(sample(), |_| {}).unwrap();
+    assert_eq!(m.manifest_version, 1);
+    assert_eq!(m.runtime.engine, RuntimeEngine::Bun);
+    assert_eq!(m.sandbox.fs_roots, vec!["pluginData"]);
+}

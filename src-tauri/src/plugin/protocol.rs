@@ -278,6 +278,9 @@ pub enum Message {
 pub struct ErrorInfo {
     pub code: String,
     pub message: String,
+    /// 机器可读的附加信息（Host 边界透传）；不参与展示文案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ErrorInfo {
@@ -285,6 +288,7 @@ impl ErrorInfo {
         Self {
             code: code.to_string(),
             message: message.into(),
+            data: None,
         }
     }
 

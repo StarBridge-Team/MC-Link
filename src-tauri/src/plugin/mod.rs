@@ -76,5 +76,6 @@ pub mod session;
 pub mod trust;
 pub mod widget;
 pub mod utils;
+pub mod version_range;
 
 pub use manager::PluginManager;

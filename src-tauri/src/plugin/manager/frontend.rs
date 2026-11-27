@@ -36,7 +36,11 @@ impl PluginManager {
                     .inner
                     .providers
                     .read()
-                    .map(|m| m.values().filter(|p| matches!(p, Provider::Remote(_))).count())
+                    .map(|m| {
+                        m.values()
+                            .filter(|p| matches!(p, Provider::Remote(_) | Provider::Host(_)))
+                            .count()
+                    })
                     .unwrap_or(0),
             }),
             None => json!({ "running": false, "port": Value::Null }),
@@ -72,6 +76,12 @@ impl PluginManager {
                 alive: true,
                 connected_at: Some(session.connected_at),
             },
+            Some(Provider::Host(host)) if host.host.is_plugin_active(&host.plugin_id) => {
+                PluginHealth {
+                    alive: true,
+                    connected_at: None,
+                }
+            }
             _ => PluginHealth {
                 alive: false,
                 connected_at: None,
@@ -250,11 +260,15 @@ impl PluginManager {
             .map(|m| m.values().cloned().collect())
             .unwrap_or_default();
         for provider in providers {
-            if let Provider::Remote(session) = &provider {
-                let _ = session.notify(
-                    crate::plugin::protocol::core_method::CONTEXT_UPDATE,
-                    payload.clone(),
-                );
+            match &provider {
+                Provider::Remote(session) => {
+                    let _ = session.notify(
+                        crate::plugin::protocol::core_method::CONTEXT_UPDATE,
+                        payload.clone(),
+                    );
+                }
+                Provider::Host(host) => host.host.update_context(payload.clone()),
+                Provider::Builtin(_) => {}
             }
         }
     }

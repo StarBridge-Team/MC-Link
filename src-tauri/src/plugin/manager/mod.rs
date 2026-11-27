@@ -73,7 +73,14 @@ struct Inner {
     local_games: LocalGamesCache,
     inbound_tx: InboundTx,
     inbound_rx: SyncMutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
+    /// Node Host 事件通道（与 WebSocket 会话泵并列；Host 懒启动，通道常驻）。
+    host_events_tx: mpsc::UnboundedSender<crate::node_host::HostEvent>,
+    host_events_rx: SyncMutex<Option<mpsc::UnboundedReceiver<crate::node_host::HostEvent>>>,
     shutdown: Arc<AtomicBool>,
+    /// Node Host（`engine=host` 轨道）；按需创建，`None` 表示尚未拉起。
+    host: RwLock<Option<Arc<crate::node_host::NodeHost>>>,
+    /// "创建 Node Host"这一小段的串行锁（避免并发拉起两个 Host）。
+    host_start_lock: tokio::sync::Mutex<()>,
     app: RwLock<Option<AppHandle>>,
     warnings: RwLock<Vec<String>>,
 }
@@ -82,6 +89,7 @@ impl PluginManager {
     /// 同步构造：加载注册表、内置插件与游戏画像，但不启动网络。
     pub fn new(data_dir: &Path) -> Result<Arc<Self>, String> {
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (host_events_tx, host_events_rx) = mpsc::unbounded_channel();
 
         let mut registry = PluginRegistry::new(data_dir);
         let mut warnings = registry.reload(builtin::builtin_records()?);
@@ -123,7 +131,11 @@ impl PluginManager {
             local_games: LocalGamesCache::new(),
             inbound_tx,
             inbound_rx: SyncMutex::new(Some(inbound_rx)),
+            host_events_tx,
+            host_events_rx: SyncMutex::new(Some(host_events_rx)),
             shutdown: Arc::new(AtomicBool::new(false)),
+            host: RwLock::new(None),
+            host_start_lock: tokio::sync::Mutex::new(()),
             app: RwLock::new(None),
             warnings: RwLock::new(warnings),
         };
@@ -178,6 +190,7 @@ impl PluginManager {
             let inner = self.inner.clone();
             tauri::async_runtime::spawn(inbound::consume_inbound(inner, rx));
         }
+        self.spawn_host_consumer();
 
         let auth = self.inner.auth.clone();
         let inbound = self.inner.inbound_tx.clone();
@@ -191,6 +204,24 @@ impl PluginManager {
         // 运行时不阻塞启动：只在确有已启用的 Node 插件时后台装，缺省用户零感知
         self.prefetch_node_runtime();
         Ok(())
+    }
+
+    /// 启动 Host 事件泵（幂等：接收端只能被取走一次）。
+    ///
+    /// 单独成**同步**方法而不是在 `ensure_node_host` 里直接 `spawn`：后者会把
+    /// `spawn` 的 async 块隐藏类型卷进 `ensure_node_host` 的 future，Rust 无法证明
+    /// 它 `Send`（Tauri 的异步命令要求 `Send`）。
+    fn spawn_host_consumer(&self) {
+        let rx = self
+            .inner
+            .host_events_rx
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(rx) = rx {
+            let inner = self.inner.clone();
+            tauri::async_runtime::spawn(host_events::consume_host_events(inner, rx));
+        }
     }
 
     /// 关闭全部插件并停止网关。
@@ -222,6 +253,14 @@ impl PluginManager {
         // 关掉 peer 中枢：丢弃句柄后中枢任务随通道关闭自然退出，
         // 在途调用会以 `unavailable` 失败而不是永久挂起。
         if let Ok(mut slot) = self.inner.peer_hub.write() {
+            *slot = None;
+        }
+        // Node Host 的 worker 也必须在核心退出前收掉；阻塞版会先发 shutdown，
+        // 再按 pid 树强杀，避免 Windows 上留下 node.exe。
+        if let Some(host) = self.inner.host.read().ok().and_then(|h| h.clone()) {
+            host.shutdown_blocking();
+        }
+        if let Ok(mut slot) = self.inner.host.write() {
             *slot = None;
         }
     }
@@ -439,6 +478,7 @@ impl PluginManager {
 mod adapter;
 mod builtin;
 mod frontend;
+mod host_events;
 mod inbound;
 mod launch;
 mod peer_hub;

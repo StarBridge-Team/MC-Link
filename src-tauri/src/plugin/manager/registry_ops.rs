@@ -3,6 +3,7 @@
 //! 这些动作都只碰“注册表 + 准入表 + 已就绪的提供者”，与调度中枢的生命周期
 //! 无关，因此单独成文件，让 [`super::PluginManager`] 只保留拉起与路由。
 
+use crate::plugin::capability::Provider;
 use crate::plugin::install::{self, Installed};
 use crate::plugin::permission::{Permission, TrustLevel};
 use crate::plugin::registry::{PluginRecord, PluginSource};
@@ -22,6 +23,7 @@ impl PluginManager {
         }
         drop(registry);
         let _ = self.refresh_auth();
+        self.reset_host_workers("插件列表已重载");
         warnings
     }
 
@@ -71,8 +73,25 @@ impl PluginManager {
             }
             providers.remove(plugin_id);
         }
+        // Host 插件没有核心侧 `Child`：worker 归 Node Host 管，按插件 ID 通知停。
+        if let Some(host) = self.inner.host.read().ok().and_then(|h| h.clone()) {
+            host.stop_plugin_now(plugin_id, why);
+        }
         // 进程也要收掉：只关会话时插件可以选择不理会，进程会继续跑
         self.reap_child(plugin_id, why);
+    }
+
+    /// 注册表/权限变化后丢弃全部 Host 提供者并停 worker。
+    ///
+    /// 不能只改描述符：已运行的 worker 手里是旧权限快照。停掉后下一次调用会按
+    /// 新描述符重新拉起（`launch_host` 会先 `sync`）。
+    fn reset_host_workers(&self, reason: &str) {
+        if let Ok(mut providers) = self.inner.providers.write() {
+            providers.retain(|_, provider| !matches!(provider, Provider::Host(_)));
+        }
+        if let Some(host) = self.inner.host.read().ok().and_then(|h| h.clone()) {
+            host.stop_all_now(reason);
+        }
     }
 
     /// 安装一个本地插件包，返回安装结论。
@@ -130,7 +149,9 @@ impl PluginManager {
         }
         // 必须刷新准入表：握手用的是准入表里的权限快照。不刷新的话"撤销权限"
         // 对重连无效——插件只要重启自身进程就能拿回已被撤销的权限。
-        self.refresh_auth()
+        self.refresh_auth()?;
+        self.reset_host_workers("插件权限已更新");
+        Ok(())
     }
 
     pub fn set_blocked(&self, plugin_id: &str, blocked: bool) -> Result<(), String> {

@@ -47,7 +47,8 @@ pub struct LoggingConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NodeHostConfig {
-    /// 是否启用 Host。B10 的 POC 阶段默认关闭，真机验证时手动打开。
+    /// 是否启用 Host。B11 起默认开启；`engine=host` 插件仍按需拉起 Host 进程，
+/// 没有这类插件时不会常驻。设为 `false` 是排障用的总开关。
     pub enabled: bool,
     /// 锁定的 Node 主版本（如 `"24"`）。Host 运行时按它选择 `Runtime/node/<version>`。
     pub node_version: String,
@@ -88,7 +89,7 @@ impl Default for LoggingConfig {
 impl Default for NodeHostConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             node_version: "24".to_string(),
             max_restarts: 5,
             request_timeout_ms: 30_000,
