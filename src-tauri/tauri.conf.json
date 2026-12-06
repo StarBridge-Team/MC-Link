@@ -50,7 +50,12 @@
     ],
     "resources": [
       "node-host/*.cjs"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer/win10-gate.nsh"
+      }
+    }
   },
   "plugins": {
     "deep-link": {

@@ -12,12 +12,13 @@ import type { PluginInfo } from "../../lib/api/types";
  * 权限编辑器在展开区里：权限是本界面最"重"的信息，默认折叠，
  * 避免列表被十几行复选框撑开。
  */
-const props = defineProps<{ plugin: PluginInfo }>();
+const props = defineProps<{ plugin: PluginInfo; busy?: boolean }>();
 
 const emit = defineEmits<{
   "toggle-enabled": [enabled: boolean];
   "toggle-blocked": [blocked: boolean];
   "save-permissions": [granted: string[] | undefined];
+  uninstall: [];
 }>();
 
 const { t } = useI18n();
@@ -115,15 +116,26 @@ function toggleBlocked(e: Event) {
             <span class="tag">{{ sourceLabel }}</span>
             <span class="tag" :class="{ 'tag--danger': plugin.trust === 'blocked' }">{{ trustLabel }}</span>
             <span v-if="!plugin.runnable" class="tag tag--warning">{{ t("common.notSupported") }}</span>
+            <!-- 兼容性不是"用户关掉的"：必须单独一个标记，否则会被当成普通停用 -->
+            <span
+              v-if="!plugin.compatible"
+              class="tag tag--warning"
+              :title="plugin.disabledReason ?? ''"
+            >
+              {{ t("plugins.incompatible") }}
+            </span>
           </div>
           <p v-if="plugin.description" class="plugin__desc">{{ plugin.description }}</p>
           <p v-else class="plugin__desc plugin__desc--muted mono">{{ plugin.id }}</p>
+          <p v-if="plugin.disabledReason" class="plugin__desc plugin__desc--warn">
+            {{ plugin.disabledReason }}
+          </p>
         </div>
 
         <div class="plugin__actions">
           <m3e-switch
             :checked="plugin.enabled"
-            :disabled="plugin.trust === 'blocked'"
+            :disabled="plugin.trust === 'blocked' || !plugin.compatible"
             @change="toggleEnabled"
           />
           <m3e-button size="small" @click="expanded = !expanded">
@@ -201,6 +213,15 @@ function toggleBlocked(e: Event) {
           @change="toggleBlocked"
         />
       </div>
+
+      <!-- 只有外部插件有安装目录可删；内置插件由核心代码提供，卸载等于自残。 -->
+      <div v-if="plugin.source === 'external'" class="block-row">
+        <span class="hint mono ellipsis">{{ plugin.id }}</span>
+        <m3e-button size="small" :disabled="busy" @click="emit('uninstall')">
+          <m3e-icon slot="icon" name="delete" />
+          <span>{{ t("plugins.uninstall") }}</span>
+        </m3e-button>
+      </div>
     </div>
   </div>
   </m3e-card>
@@ -254,6 +275,11 @@ function toggleBlocked(e: Event) {
 
 .plugin__desc--muted {
   color: var(--text-muted);
+}
+
+/* 兼容性原因：不是普通说明，用警示色，避免被当成描述文字划过去 */
+.plugin__desc--warn {
+  color: var(--color-error);
 }
 
 .plugin__actions {

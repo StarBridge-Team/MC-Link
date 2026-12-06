@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::plugin::permission::TrustLevel;
+
 use super::*;
 
 fn temp_dir() -> PathBuf {
@@ -198,5 +200,186 @@ async fn relay_rejects_target_without_peer_message() {
         crate::plugin::protocol::error_code::FORBIDDEN.to_string()
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 更新前的有序停机是**幂等**的，且停机后不再拉起任何插件进程。
+///
+/// 这条用例锁的是"更新失败后还能继续用"与"退出时不会有新进程冒出来"两件事：
+/// `stop_for_exit` 会被 `install_update_command` 与 `RunEvent::Exit` 各调一次。
+#[tokio::test]
+async fn stop_for_exit_is_idempotent_and_blocks_new_launches() {
+    let dir = temp_dir();
+    std::fs::create_dir_all(dir.join("Plugins")).unwrap();
+    let plugin_dir = dir.join("Plugins").join("dev.example.late");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("plugin.json"),
+        serde_json::json!({
+            "id": "dev.example.late",
+            "name": "退出后才来的插件",
+            "version": "1.0.0",
+            "kind": "utility",
+            "permissions": ["fs_plugin_data"],
+            "runtime": { "kind": "process", "entry": "bin/never-exists.exe" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mgr = PluginManager::new(&dir).unwrap();
+    mgr.set_enabled("dev.example.late", true).unwrap();
+
+    mgr.stop_for_exit().await;
+    // 再调一次不能 panic（`launch_lock` 可重入地拿一次，已 drain 的表现在是空的）
+    mgr.stop_for_exit().await;
+
+    let err = match mgr.provider("dev.example.late").await {
+        Ok(_) => panic!("停机后不得再拉起插件"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        err.code,
+        crate::plugin::protocol::error_code::UNAVAILABLE.to_string(),
+        "停机后不得再拉起插件: {err:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 把插件目录打成 `.mclink-plugin`，与 `pnpm pack:plugin --no-sign` **同形态**：
+/// 目录内带 `integrity.txt`（每行 `<sha256><两个空格><相对路径>`）但没有 `integrity.sig`。
+///
+/// 这个形态是安装器最容易出错的一处（"清单在、签名不在"）：测试必须覆盖它，
+/// 否则"官方打包工具产出的调试包装不上"不会被发现。
+fn pack_unsigned(source: &std::path::Path, target: &std::path::Path) {
+    fn copy_tree(root: &std::path::Path, current: &std::path::Path, dest: &std::path::Path) {
+        for entry in std::fs::read_dir(current).unwrap().flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap();
+            let out = dest.join(rel);
+            if path.is_dir() {
+                std::fs::create_dir_all(&out).unwrap();
+                copy_tree(root, &path, dest);
+            } else if path.is_file() {
+                std::fs::copy(&path, &out).unwrap();
+            }
+        }
+    }
+    fn collect_files(
+        root: &std::path::Path,
+        current: &std::path::Path,
+        out: &mut Vec<String>,
+    ) {
+        for entry in std::fs::read_dir(current).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_files(root, &path, out);
+            } else if path.is_file() {
+                out.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+
+    use sha2::{Digest, Sha256};
+
+    let stage = target.with_extension("stage");
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).unwrap();
+    copy_tree(source, source, &stage);
+
+    let mut files = Vec::new();
+    collect_files(&stage, &stage, &mut files);
+    files.sort();
+    let mut list = String::new();
+    for rel in &files {
+        let bytes = std::fs::read(stage.join(rel)).unwrap();
+        list.push_str(&format!("{:x}  {rel}\n", Sha256::digest(&bytes)));
+    }
+    std::fs::write(stage.join("integrity.txt"), list).unwrap();
+    files.push("integrity.txt".to_string());
+    files.sort();
+
+    let mut builder = tar::Builder::new(Vec::new());
+    for rel in &files {
+        builder.append_path_with_name(stage.join(rel), rel).unwrap();
+    }
+    let raw = builder.into_inner().unwrap();
+
+    let file = std::fs::File::create(target).unwrap();
+    let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    std::io::copy(&mut raw.as_slice(), &mut encoder).unwrap();
+    encoder.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&stage);
+}
+
+/// 端到端：安装未签名包 → 注册表可见且已启用 → 能生成 Host 描述符 → 卸载干净。
+///
+/// 这是"插件网关/Node Host 对用户真的可用"的最小闭环：缺任何一环，
+/// 用户装完看到的就是"列表里没有 / 打开了但连不上"。
+#[test]
+fn installed_unsigned_package_is_runnable_and_host_ready() {
+    let dir = temp_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("sdk")
+        .join("host")
+        .join("examples")
+        .join("echo-adapter");
+    let package = dir.join("echo.mclink-plugin");
+    pack_unsigned(&source, &package);
+
+    let mgr = PluginManager::new(&dir).unwrap();
+    let installed = mgr.install_package(&package, true).unwrap();
+    assert_eq!(installed.id, "dev.mclink.example.host-echo");
+    assert_eq!(installed.trust, TrustLevel::Unsigned);
+
+    // 未签名安装本身就是用户的显式动作，安装器会顺带启用它。
+    let record = mgr.get(&installed.id).expect("安装后必须出现在注册表里");
+    assert!(record.enabled, "安装后应已启用");
+    assert!(record.manifest.runtime.is_host(), "示例应走 Node Host");
+    assert!(record.incompatibility().is_none(), "hostRange 应兼容当前核心");
+
+    // Host 描述符能生成：Node Host 才真的能接管这枚插件。
+    let descriptor =
+        crate::node_host::HostDescriptor::from_record(&record, &dir, Vec::new()).unwrap();
+    assert_eq!(descriptor.id, installed.id);
+    assert!(descriptor.entry.ends_with("main.cjs"), "{}", descriptor.entry);
+
+    // 卸载只删安装目录；数据目录保留（下次装回来还能用）。
+    mgr.uninstall(&installed.id, false).unwrap();
+    assert!(mgr.get(&installed.id).is_none(), "卸载后注册表应移除");
+    assert!(!dir.join("Plugins").join(&installed.id).exists());
+    assert!(dir.join("PluginData").join(&installed.id).is_dir());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 未签名包在用户明确确认前必须被拒绝——这是安装器唯一的准入闸门。
+#[test]
+fn unsigned_package_is_rejected_without_explicit_confirmation() {
+    let dir = temp_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("sdk")
+        .join("host")
+        .join("examples")
+        .join("echo-adapter");
+    let package = dir.join("echo.mclink-plugin");
+    pack_unsigned(&source, &package);
+
+    let mgr = PluginManager::new(&dir).unwrap();
+    let err = mgr.install_package(&package, false).unwrap_err();
+    assert!(err.contains("未签名"), "{err}");
+    assert!(
+        mgr.get("dev.mclink.example.host-echo").is_none(),
+        "拒绝安装后不得留下注册表条目"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

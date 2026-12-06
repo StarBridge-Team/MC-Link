@@ -35,6 +35,9 @@ tauri-runtime = "2"
 # 取色不引新库：拿到路径后复用 `m3::extract`，与"跟随背景图"同一套流程。
 wallpaper = "3"
 tauri-plugin-opener = "2"
+# 选插件包文件用：用户在插件页点「安装」后由系统文件对话框返回真实路径，
+# 前端拿不到本地路径（WebView 的 File 对象没有 path），所以必须走原生对话框。
+tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -129,7 +132,3 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# 与 Tauri 内部同款的材质库。目前只用于一件事：`set_effects(None)` 在 macOS 上
-# 是 no-op（Tauri 的 "清空材质" 分支只对 Windows 生效），需要请它来做真正的移除。
-window-vibrancy = "0.6"

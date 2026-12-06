@@ -102,7 +102,7 @@ pub(crate) async fn install(data_dir: &Path, entry: &MarketEntry) -> Result<Stri
         return Err("市场清单缺少 sha256，拒绝安装".to_string());
     }
 
-    let plugins_dir = data_dir.join("Plugins");
+    let plugins_dir = crate::portable::RootLayout::new(data_dir).plugins_dir();
     let cache_dir = plugins_dir.join(".market-cache");
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建市场缓存目录失败: {e}"))?;
 

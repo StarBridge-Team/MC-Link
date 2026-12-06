@@ -55,30 +55,19 @@ const LINUX_X86_64: Artifact = Artifact {
     size: 25_506_523,
 };
 
-const MACOS_X86_64: Artifact = Artifact {
-    file: "easytier-macos-x86_64-v2.6.4.zip",
-    sha256: "89fc28a6e6995259d76ce3f11775220e8a21c760e94df91a6a9db30a69b6982e",
-    size: 33_733_545,
-};
-
-const MACOS_AARCH64: Artifact = Artifact {
-    file: "easytier-macos-aarch64-v2.6.4.zip",
-    sha256: "4be1882d1aa36d31c1d6ba0596f2cf8a097e371f8da124212324b2e0f8df7e4b",
-    size: 30_174_017,
-};
-
 /// 当前平台对应的产物；没有登记的平台返回 `None`。
 ///
 /// 返回 `None` 时**不降级、不猜**：调用方必须给出"该平台没有可用引擎"的明确错误。
 /// 猜错的后果是下载一个架构不符的可执行文件，然后在 `spawn` 时失败，
 /// 用户看到的却是"联机启动失败"这种毫无指向性的提示。
+///
+/// 表里没有 macOS：平台矩阵里没有它（`lib.rs` 用 `compile_error!` 挡住构建），
+/// 留着条目只会让人以为"下个版本就支持了"。
 pub fn current() -> Option<&'static Artifact> {
     Some(match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => &WINDOWS_X86_64,
         ("windows", "aarch64") => &WINDOWS_ARM64,
         ("linux", "x86_64") => &LINUX_X86_64,
-        ("macos", "x86_64") => &MACOS_X86_64,
-        ("macos", "aarch64") => &MACOS_AARCH64,
         _ => return None,
     })
 }
@@ -99,13 +88,7 @@ mod tests {
 
     #[test]
     fn every_artifact_is_self_consistent() {
-        for artifact in [
-            &WINDOWS_X86_64,
-            &WINDOWS_ARM64,
-            &LINUX_X86_64,
-            &MACOS_X86_64,
-            &MACOS_AARCH64,
-        ] {
+        for artifact in [&WINDOWS_X86_64, &WINDOWS_ARM64, &LINUX_X86_64] {
             assert_eq!(artifact.sha256.len(), 64, "{}", artifact.file);
             assert!(artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
             assert_eq!(

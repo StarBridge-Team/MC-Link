@@ -1,9 +1,11 @@
 //! 数据根布局的唯一来源。
 //!
-//! Rust 侧此前在 `datadir.rs`、`plugin/plugin_data.rs`、`plugin/runtime.rs` 等多处
+//! Rust 侧此前在 `datadir.rs`、`plugin/plugin_data.rs`、`plugin/launcher.rs` 等多处
 //! 各自 `join("Plugins")` / `join("Runtime")`。同一个名字拼错一次，就会让不同子系统
 //! 看到不同的目录，而且很难在启动日志里发现。这里把目录名集中成一份 [`RootLayout`]，
 //! 新增目录时只改这一个文件。
+//!
+//! `scripts/check-arch.mjs` 会拦下"在别处自己拼这几个目录名"的写法。
 //!
 //! 注意：本模块**只做路径计算**，不创建目录、不读文件。创建时机由调用方决定
 //! （启动期一次 `ensure_base`，其余目录按需创建）。

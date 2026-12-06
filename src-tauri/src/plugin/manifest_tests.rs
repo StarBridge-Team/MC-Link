@@ -97,16 +97,27 @@ fn process_runtime_requires_entry() {
     .is_err());
 }
 
-/// Node 轨道：入口必须是插件目录内的脚本，且只认 `.js/.mjs/.cjs`。
+/// Node 轨道：必须声明 `engine=host`，入口必须是插件目录内的 **CJS** 脚本。
+///
+/// B14 之前这里 `.js` 且不带 engine 是合法的（Bun 轨道）；现在必须显式声明。
 #[test]
-fn node_runtime_requires_script_entry() {
+fn node_runtime_requires_host_engine_and_script_entry() {
     assert!(parse(sample(), |v| {
-        v["runtime"] = serde_json::json!({ "kind": "node", "entry": "dist/main.js" });
+        v["manifestVersion"] = serde_json::json!(2);
+        v["hostRange"] = serde_json::json!(">=0.0.1");
+        v["runtime"] = serde_json::json!({ "kind": "node", "engine": "host", "entry": "dist/main.js" });
     })
     .is_ok());
 
+    // 没有 engine：一律拒绝（见 `legacy_node_manifest_without_engine_is_rejected`）
+    assert!(parse(sample(), |v| {
+        v["runtime"] = serde_json::json!({ "kind": "node", "entry": "dist/main.js" });
+    })
+    .is_err());
+
     for bad in [
         "bin/adapter.exe",   // 原生二进制不能走 node 轨道
+        "dist/main.mjs",     // engine=host v1 只收 CJS（见 `is_host_entry`）
         "dist/main.ts",      // 刻意不支持 .ts（见 `is_node_script`）
         "dist/main",         // 没有扩展名
         "../outside.js",     // 越界
@@ -115,7 +126,9 @@ fn node_runtime_requires_script_entry() {
     ] {
         assert!(
             parse(sample(), |v| {
-                v["runtime"] = serde_json::json!({ "kind": "node", "entry": bad });
+                v["manifestVersion"] = serde_json::json!(2);
+                v["hostRange"] = serde_json::json!(">=0.0.1");
+                v["runtime"] = serde_json::json!({ "kind": "node", "engine": "host", "entry": bad });
             })
             .is_err(),
             "node 入口 {bad:?} 应被拒绝"
@@ -250,7 +263,7 @@ fn host_manifest() -> serde_json::Value {
 fn host_manifest_v2_parses_and_checks_range() {
     let m = PluginManifest::parse(&host_manifest().to_string()).unwrap();
     assert_eq!(m.manifest_version, 2);
-    assert_eq!(m.runtime.engine, RuntimeEngine::Host);
+    assert_eq!(m.runtime.engine, Some(RuntimeEngine::Host));
     assert_eq!(m.sandbox.fs_roots, vec!["pluginData", "pluginDir"]);
     assert!(m.host_compatible("0.6.0").unwrap());
     assert!(!m.host_compatible("0.7.0").unwrap());
@@ -310,11 +323,37 @@ fn host_engine_requires_node_runtime_kind() {
     assert!(err.contains("runtime.kind=node"), "{err}");
 }
 
-/// 旧清单（没有 manifestVersion / engine）必须继续按 Bun 轨道加载。
+/// B14：旧清单（Bun 轨道）必须**明确报错**，而不是静默落到某套引擎上。
 #[test]
-fn legacy_manifest_defaults_to_bun_engine() {
+fn legacy_node_manifest_without_engine_is_rejected() {
+    // 1) 旧 Node 清单：`kind: node` 且没有 engine → 拒绝并给出改法
+    let old_node = serde_json::json!({
+        "id": "dev.example.oldnode",
+        "name": "旧 Node 插件",
+        "version": "1.0.0",
+        "kind": "adapter",
+        "runtime": { "kind": "node", "entry": "dist/main.js" },
+        "permissions": ["net_listen_local"]
+    });
+    let err = PluginManifest::parse(&old_node.to_string()).unwrap_err();
+    assert!(err.contains("engine"), "{err}");
+    assert!(err.contains("host"), "报错要给出替代方案: {err}");
+
+    // 2) 旧 `engine: "bun"` 在解析期就失败（反序列化的自定义报错）
+    let explicit_bun = serde_json::json!({
+        "id": "dev.example.bun",
+        "name": "Bun 插件",
+        "version": "1.0.0",
+        "kind": "adapter",
+        "runtime": { "kind": "node", "engine": "bun", "entry": "dist/main.js" }
+    });
+    let err = PluginManifest::parse(&explicit_bun.to_string()).unwrap_err();
+    assert!(err.contains("bun"), "{err}");
+
+    // 3) 老的原生 process 清单不受影响（engine 未声明 = 没走 Node 轨道）
     let m = parse(sample(), |_| {}).unwrap();
     assert_eq!(m.manifest_version, 1);
-    assert_eq!(m.runtime.engine, RuntimeEngine::Bun);
+    assert_eq!(m.runtime.engine, None);
+    assert!(!m.runtime.is_host());
     assert_eq!(m.sandbox.fs_roots, vec!["pluginData"]);
 }

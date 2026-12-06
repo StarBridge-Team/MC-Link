@@ -25,6 +25,9 @@ use std::path::{Path, PathBuf};
 use crate::plugin::manifest::validate_plugin_id;
 
 /// 数据目录的顶层名。
+///
+/// 目录名的**唯一来源**是 [`crate::portable::RootLayout::plugin_data_dir`]；
+/// 这里保留常量只是为了错误文案与既有调用点。
 pub const DIR: &str = "PluginData";
 
 /// 解析（不创建）某个插件的数据目录。
@@ -33,7 +36,9 @@ pub const DIR: &str = "PluginData";
 /// `..`，因此拼出来的路径不可能逃出 `PluginData/`。
 pub fn plugin_data_dir(data_dir: &Path, plugin_id: &str) -> Result<PathBuf, String> {
     validate_plugin_id(plugin_id)?;
-    Ok(data_dir.join(DIR).join(plugin_id))
+    Ok(crate::portable::RootLayout::new(data_dir)
+        .plugin_data_dir()
+        .join(plugin_id))
 }
 
 /// 确保数据目录存在，返回其路径。

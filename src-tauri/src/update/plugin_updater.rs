@@ -1,4 +1,4 @@
-//! 用 Tauri **官方更新插件**落地更新（安装版与 Linux/macOS）。
+//! 用 Tauri **官方更新插件**落地更新（安装版与 Linux）。
 //!
 //! # 与自研路径的分工
 //!
@@ -7,7 +7,6 @@
 //! | Windows 便携版 | 自研（[`super::install`]，替换 exe） | 便携版没有安装记录，官方插件不覆盖这种形态 |
 //! | Windows 安装版 | 官方插件（NSIS，passive 安装后自动重启） | 系统目录与注册表由安装器管理，交给官方实现更可靠 |
 //! | Linux | 官方插件（**仅 AppImage** 支持自动安装，deb/rpm 不支持） | 自行替换会破坏包管理器的记录 |
-//! | macOS | 官方插件（`.app.tar.gz`） | 需要签名与 Gatekeeper 配合，不宜自行替换 |
 //!
 //! # 为什么用 `pubkey` 作为开关
 //!
@@ -44,7 +43,7 @@ pub(crate) fn record_configured(configured: bool) {
 
 /// 官方插件能自动安装的平台。其余平台（如移动端）没有可用的安装流程。
 pub(crate) fn platform_supported() -> bool {
-    cfg!(any(windows, target_os = "linux", target_os = "macos"))
+    cfg!(any(windows, target_os = "linux"))
 }
 
 /// 是否应当**优先**走官方插件。

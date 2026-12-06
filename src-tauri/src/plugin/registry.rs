@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::plugin::crypto;
 use crate::plugin::manifest::{PluginKind, PluginManifest};
 use crate::plugin::permission::{Permission, PermissionSet, TrustLevel};
+use crate::plugin::version_range;
 
 /// 插件来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +53,37 @@ impl PluginRecord {
 
     pub fn kind(&self) -> PluginKind {
         self.manifest.kind
+    }
+
+    /// 这枚插件在**当前核心**上为什么跑不起来（`None` = 可以跑）。
+    ///
+    /// 目前唯一的来源是 `engine=host` 的 `hostRange`：
+    ///
+    /// - `Ok(false)`：正常的版本不兼容（核心降级/回退、插件要更高版本）；
+    /// - `Err(_)`：区间语法写坏了 —— 对用户是同一件事（这枚插件不能用），
+    ///   但原因必须说清楚，否则作者会以为是客户端的问题。
+    ///
+    /// 判定放在**注册表扫描期**而不只是拉起期：不兼容的插件应当直接以"已禁用 +
+    /// 一句原因"出现在插件列表里，而不是留着一个亮着的开关、点下去才报错。
+    pub fn incompatibility(&self) -> Option<String> {
+        self.incompatibility_for(env!("CARGO_PKG_VERSION"))
+    }
+
+    /// [`PluginRecord::incompatibility`] 的显式版本形态（便于单测与将来"按目标版本预检"）。
+    pub fn incompatibility_for(&self, app_version: &str) -> Option<String> {
+        if !self.manifest.runtime.is_host() {
+            return None;
+        }
+        let range = self.manifest.host_range.as_deref()?;
+        match self.manifest.host_compatible(app_version) {
+            Ok(true) => None,
+            Ok(false) => Some(format!(
+                "宿主版本不兼容：插件要求核心 {}，当前核心 {}",
+                version_range::describe(range),
+                app_version
+            )),
+            Err(e) => Some(format!("清单的 hostRange 写法有误（{e}）")),
+        }
     }
 
     /// 预共享密钥路径。内置插件不落盘。
@@ -166,7 +198,7 @@ pub struct PluginRegistry {
 impl PluginRegistry {
     pub fn new(data_dir: &Path) -> Self {
         Self {
-            plugins_dir: data_dir.join("Plugins"),
+            plugins_dir: crate::portable::RootLayout::new(data_dir).plugins_dir(),
             records: BTreeMap::new(),
         }
     }
@@ -276,7 +308,7 @@ impl PluginRegistry {
                 ));
             }
 
-            let record = PluginRecord {
+            let mut record = PluginRecord {
                 manifest,
                 source: PluginSource::External,
                 dir,
@@ -284,6 +316,14 @@ impl PluginRegistry {
                 enabled,
                 permissions,
             };
+            // hostRange 闸门：不兼容的核心版本上直接禁用并给出一句原因。
+            // 放在这里（扫描期）而不是拉起期，是为了让插件列表能显示"为什么灰着"。
+            // 告警**无条件**发出：即使它已经被"未验签需显式启用"那条规则停用，
+            // 用户也需要知道"就算启用了也跑不了"。
+            if let Some(reason) = record.incompatibility() {
+                record.enabled = false;
+                warnings.push(format!("插件 {} 已禁用：{reason}", record.id()));
+            }
             if self.records.contains_key(record.id()) {
                 warnings.push(format!("插件 ID 冲突，磁盘版本已忽略: {}", record.id()));
                 continue;
@@ -317,8 +357,17 @@ impl PluginRegistry {
 
     /// 启用/停用插件。
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
-        if !self.records.contains_key(id) {
-            return Err(format!("插件不存在: {}", id));
+        let incompatible = self
+            .records
+            .get(id)
+            .ok_or_else(|| format!("插件不存在: {}", id))?
+            .incompatibility();
+        // 启用前先过兼容性闸门：让开关"点了没反应"变成一句说得清的原因。
+        // 停用永远允许（包括已经因为不兼容而禁用的插件）。
+        if enabled {
+            if let Some(reason) = incompatible {
+                return Err(format!("插件 {} 无法启用：{reason}", id));
+            }
         }
         let mut state = self.read_state();
         let entry = state.entries.entry(id.to_string()).or_default();
@@ -539,6 +588,92 @@ mod tests {
         // 用户显式启用后才运行
         reg.set_enabled("dev.example.adapter", true).unwrap();
         assert!(reg.get("dev.example.adapter").unwrap().enabled);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// hostRange 闸门：不兼容的核心版本上**扫描期就禁用**，并且在启用时给出原因。
+    ///
+    /// 这条用例锁的是"不崩溃 + 有提示"：B13 验收要求不兼容时禁用插件并提示，
+    /// 而不是让用户点一个亮着的开关、等拉起时才看到一句底层错误。
+    #[test]
+    fn host_range_incompatible_plugin_is_disabled_with_reason() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mclink-reg-hostrange-{}",
+            crypto::random_hex(6)
+        ));
+        let dir = tmp.join("Plugins").join("dev.example.hostfuture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::plugin::manifest::MANIFEST_FILE),
+            serde_json::json!({
+                "manifestVersion": 2,
+                "id": "dev.example.hostfuture",
+                "name": "未来宿主插件",
+                "version": "1.0.0",
+                "kind": "adapter",
+                "runtime": { "kind": "node", "engine": "host", "entry": "main.cjs" },
+                // 远高于当前核心版本的区间：模拟"插件比客户端新"
+                "hostRange": ">=99.0.0",
+                "permissions": ["net_connect_local"],
+                "sandbox": { "fsRoots": ["pluginData"], "network": "declared", "allowChildProcess": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut reg = PluginRegistry::new(&tmp);
+        let warnings = reg.reload(Vec::new());
+        assert!(
+            warnings.iter().any(|w| w.contains("已禁用") && w.contains("宿主版本不兼容")),
+            "应给出可解释的告警，实际: {warnings:?}"
+        );
+
+        let record = reg.get("dev.example.hostfuture").expect("应被登记");
+        assert!(!record.enabled, "不兼容的 host 插件必须扫描期就禁用");
+        let reason = record.incompatibility().expect("应能给出原因");
+        assert!(reason.contains(">=99.0.0"), "{reason}");
+        // 路由不看它：`by_kind` 只返回启用且可信的插件
+        assert!(reg.by_kind(PluginKind::Adapter).is_empty());
+
+        let err = reg.set_enabled("dev.example.hostfuture", true).unwrap_err();
+        assert!(err.contains("无法启用") && err.contains("宿主版本不兼容"), "{err}");
+        // 停用仍然允许（幂等），不应报错
+        reg.set_enabled("dev.example.hostfuture", false).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 区间兼容时不能被闸门误伤（`>=0.0.1` 之类宽区间照常可用）。
+    #[test]
+    fn compatible_host_range_is_not_gated() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mclink-reg-hostok-{}",
+            crypto::random_hex(6)
+        ));
+        let dir = tmp.join("Plugins").join("dev.example.hostok");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::plugin::manifest::MANIFEST_FILE),
+            serde_json::json!({
+                "manifestVersion": 2,
+                "id": "dev.example.hostok",
+                "name": "宿主插件",
+                "version": "1.0.0",
+                "kind": "adapter",
+                "runtime": { "kind": "node", "engine": "host", "entry": "main.cjs" },
+                "hostRange": ">=0.0.1",
+                "permissions": ["net_connect_local"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut reg = PluginRegistry::new(&tmp);
+        reg.reload(Vec::new());
+        let record = reg.get("dev.example.hostok").expect("应被登记");
+        assert!(record.incompatibility().is_none(), "不应被判定为不兼容");
+        // 仍受"未验签需用户显式启用"约束，但那不是兼容性问题
+        reg.set_enabled("dev.example.hostok", true).unwrap();
+        assert!(reg.get("dev.example.hostok").unwrap().enabled);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

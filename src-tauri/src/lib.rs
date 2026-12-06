@@ -1,3 +1,9 @@
+// 平台矩阵里没有 macOS（见 `docs/plugin-gateway-reload.md` §4）：这里的材质、
+// 窗口圆角、更新落地与托盘形状都按 Windows/Linux 实现。与其让 macOS 构建"能编过
+// 但处处退化"，不如在编译期就拒绝——历史上 macOS 分支从未被验证过，留着只会腐烂。
+#[cfg(target_os = "macos")]
+compile_error!("MC Link 不支持 macOS（平台矩阵见 docs/plugin-gateway-reload.md §4）");
+
 mod bridge;
 mod bootstrap;
 mod build_channel;
@@ -30,6 +36,7 @@ pub mod seed_probe;
 
 mod mgr;
 mod node_host;
+mod platform_gate;
 mod plugin;
 mod runtime;
 mod setting_meta;
@@ -102,6 +109,13 @@ async fn run_open_actions(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 平台闸门必须是**第一个**动作：低于最低系统版本时连主窗口都不该出现
+    // （那样用户看到的是一片空白界面，而不是"你的系统太旧"）。
+    // 判定口径与安装器里的 NSIS 检查一致，见 `platform_gate`。
+    if let Some(reason) = platform_gate::support_error() {
+        platform_gate::reject(&reason);
+    }
+
     let context = tauri::generate_context!();
 
     // 官方更新插件只有在配置了签名公钥时才有意义：它的签名校验不可关闭，
@@ -113,6 +127,7 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         // 单实例 + 深链热路径。
         //
@@ -430,8 +445,6 @@ pub fn run() {
             plugin_set_grants,
             plugin_set_blocked,
             plugin_reload,
-            plugin_runtime_status,
-            plugin_runtime_install,
             plugin_node_runtime_status,
             plugin_node_runtime_install,
             plugin_node_host_status,

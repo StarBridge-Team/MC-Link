@@ -201,8 +201,8 @@ impl PluginManager {
 
         println!("[插件] 网关已就绪（仅回环）");
 
-        // 运行时不阻塞启动：只在确有已启用的 Node 插件时后台装，缺省用户零感知
-        self.prefetch_node_runtime();
+        // 运行时不阻塞启动：只在确有已启用的 host 插件时后台装，缺省用户零感知
+        self.prefetch_host_runtime();
         Ok(())
     }
 
@@ -231,15 +231,47 @@ impl PluginManager {
     /// 先置 `shutdown` 标志再收进程：`provider()` 会在拉起前检查该标志，
     /// 避免"关闭的同时又有 invoke 拉起一个新进程，然后它落进已被 drain 的 children 表"
     /// ——那会让插件进程活过核心（Windows 上表现为"应用退了插件还在跑"）。
+    ///
+    /// 之后的顺序是**更新落地**决定的（见 [`PluginManager::stop_for_exit`]）：
+    /// 先把"会锁住磁盘文件"的东西收掉，最后才断进程内的通道。
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
         // 关闭期间不允许再拉起新进程：`launch_lock` 把 `provider()` 的
         // "拉起 + 等握手"整段串行化，拿到锁即意味着没有在途的拉起动作，
         // 此时再收进程就不会有新的 `Child` 落进表里。
+        //
+        // 这条路径是**同步**的（`RunEvent::Exit` 只能同步），因此用 `blocking_lock`。
+        // 在 async 上下文里必须走 [`PluginManager::stop_for_exit`]，否则会 panic
+        // （tokio 禁止在 runtime 线程上阻塞）。
         let _launch_guard = self.inner.launch_lock.blocking_lock();
+        self.stop_children();
+    }
+
+    /// 更新落地前的**有序停机**（幂等，async 版）。
+    ///
+    /// 便携版更新替换的是 exe，安装版是 NSIS 覆盖整个安装目录。后者会撞上
+    /// `Runtime/node/<major>/node.exe` 与插件进程里的可执行文件——Windows 不允许
+    /// 覆盖正在运行的映像，安装器会直接失败（或留下"半新半旧"的目录）。
+    ///
+    /// 因此落地进程在等我们退出之前，核心必须先把子进程按 [顺序](Self::stop_children)
+    /// 收干净：引擎/房间 → 外部插件进程 → Node Host → 网关。
+    ///
+    /// 调用点：`install_update_command`（async 命令）在**确认即将退出**之后。
+    /// 更新失败时应用还要继续跑，此时停掉插件等于"更新失败顺带把联机弄坏了"。
+    pub async fn stop_for_exit(&self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        let _launch_guard = self.inner.launch_lock.lock().await;
+        self.stop_children();
+    }
+
+    /// 真正收进程的那几步（顺序见 [`PluginManager::stop_for_exit`]）。
+    ///
+    /// 调用方必须先置 `shutdown` 标志并**持有 `launch_lock`**：否则在途的
+    /// "拉起 + 等握手"会把新 `Child` 塞进已被 drain 的表里，活过本进程。
+    fn stop_children(&self) {
+        // 1) 房间/引擎会话（内置提供者）：引擎进程（easytier）持有 `Runtime/` 下的产物文件。
         self.close_providers();
-        // 结束仍存活的外部插件进程：只 `close` 会话是不够的——插件可以不理会，
-        // 或者根本没握手成功。Windows 上它们会活过本进程，Unix 上会成为僵尸。
+        // 2) 外部插件进程：它们持有插件目录里的入口文件。
         if let Ok(mut children) = self.inner.children.write() {
             for (id, mut child) in children.drain() {
                 let _ = child.kill();
@@ -247,20 +279,23 @@ impl PluginManager {
                 println!("[插件] 已结束 {} 的进程（核心退出）", id);
             }
         }
+        // 3) Node Host：它的 worker（node.exe）持有 Node 运行时目录里的文件。
+        //    阻塞版会先发 shutdown，再按 pid 树强杀，避免 Windows 上留下 node.exe。
+        //    必须排在网关之前——Host 的 worker 仍可能经 peer 通道回调网关。
+        if let Some(host) = self.inner.host.read().ok().and_then(|h| h.clone()) {
+            host.shutdown_blocking();
+        }
+        if let Ok(mut slot) = self.inner.host.write() {
+            *slot = None;
+        }
+        // 4) 最后断进程内的通道：回环网关与 peer 中枢。它们没有持久的磁盘资源，
+        //    放到最后可以保证前面几步的收尾还能正常上报（日志/事件不丢）。
         if let Ok(mut slot) = self.inner.gateway.write() {
             *slot = None;
         }
         // 关掉 peer 中枢：丢弃句柄后中枢任务随通道关闭自然退出，
         // 在途调用会以 `unavailable` 失败而不是永久挂起。
         if let Ok(mut slot) = self.inner.peer_hub.write() {
-            *slot = None;
-        }
-        // Node Host 的 worker 也必须在核心退出前收掉；阻塞版会先发 shutdown，
-        // 再按 pid 树强杀，避免 Windows 上留下 node.exe。
-        if let Some(host) = self.inner.host.read().ok().and_then(|h| h.clone()) {
-            host.shutdown_blocking();
-        }
-        if let Ok(mut slot) = self.inner.host.write() {
             *slot = None;
         }
     }
@@ -315,6 +350,14 @@ impl PluginManager {
                 format!("插件未注册: {}", plugin_id),
             ));
         };
+        // 兼容性先于"启用与否"判定：不兼容的插件在扫描期就被禁用，这里再拦一次是为了
+        // 让直接调用（绕过界面开关）也拿到"为什么"而不是笼统的"未启用"。
+        if let Some(reason) = record.incompatibility() {
+            return Err(ErrorInfo::new(
+                error_code::NOT_SUPPORTED,
+                format!("插件 {plugin_id} 不可用：{reason}"),
+            ));
+        }
         if !record.enabled || !record.trust.is_runnable() {
             return Err(ErrorInfo::new(
                 error_code::FORBIDDEN,

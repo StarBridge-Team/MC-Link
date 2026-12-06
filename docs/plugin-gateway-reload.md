@@ -164,9 +164,13 @@ Rust `plugin-event` 广播，按 `pluginId` 区分来源；房间事件继续带
 }
 ```
 
-- `manifestVersion` 缺省 1；`engine` 缺省 `bun`，旧 Node 插件无需改动。
-- `hostRange` 只对 `host` 必填；Rust 用应用版本 + `semver` 校验，不兼容则禁用并提示。
-- 旧 `process` 清单的 `entry`/`args`/`env` 语义不变。
+- `manifestVersion` 缺省 1。`runtime.engine` **只有 `host` 一个取值**（B14 起）：
+  `kind = node` 的清单必须显式声明 `"engine": "host"`，否则校验期直接拒绝；
+  写成 `"bun"` 会在**反序列化期**报错并提示改用 `host` + CJS 入口。
+- `hostRange` 只对 `host` 必填；Rust 用应用版本 + 内置 `version_range` 校验，
+  不兼容则在**扫描期禁用插件并给出原因**（`plugin_list` 的 `compatible` /
+  `disabledReason`），不崩溃、也不在拉起时才报错。
+- 旧 `process` 清单的 `entry`/`args`/`env` 语义不变；`engine` 对它们没有意义。
 - schema 在 `schemas/plugin.schema.json`；运行时仍以 Rust 校验为准，schema 服务作者/CI。
 
 ## 7. 运行配置（`config.toml`）
@@ -192,9 +196,10 @@ max_inflight = 32
 ```text
 <root>/                         # 便携=exe 同目录；安装版=Tauri app_data_dir
 ├─ Runtime/
-│   ├─ bun(.exe)                # 旧 Node 轨道，保留一个发布周期
-│   └─ node/<version>/          # Node Host 运行时
-│       └─ .prev/               # 安装失败回滚
+│   ├─ easytier/                # 内置联机引擎产物
+│   └─ node/<主版本>/           # Node Host 运行时（node.json 记版本）
+│       ├─ .download/           # 下载缓存
+│       └─ ../<主版本>.prev/    # 安装失败/崩溃时的回滚备份
 ├─ Plugins/<id>/plugin.json ... # 保持扁平布局
 ├─ PluginData/<id>/             # 插件可写数据
 ├─ Logs/mclink.log              # tracing 文件输出
@@ -202,13 +207,22 @@ max_inflight = 32
 └─ Setting/ ...                 # 用户设置（JSON/YAML，不变）
 ```
 
+> B14 删除了 `Runtime/bun(.exe)` 与 `Runtime/bun.json`：Node 插件只有 Node Host 一套
+> 运行时。老用户的 `Runtime/bun.exe` 不会被主动删除（不碰用户目录），但核心不再读它。
+
 便携标记：`portable.flag`，内容固定 `MCLINK-PORTABLE-V1`，必须是普通文件（拒绝符号
 链接）。旧 `data/`、`portable.txt`、`portable` 继续识别并给迁移提示。
 
 Node 运行时由资源服务器下发清单 `runtime/node/<os>/manifest.json`
 （`version` / `urls` / `sha256` / `size`），压缩包只接受 `.zip` 或 `.tar.gz`
-（Windows 官方 zip；Linux 打包时转成 tar.gz）。安装到
-`Runtime/node/<主版本>/`，旧目录先改名为 `<主版本>.prev`，失败自动恢复。
+（Windows 官方 zip；Linux 打包时转成 tar.gz）。**清单拉不到时回退到官方源**
+（`nodejs.org/dist/latest-v<major>.x/SHASUMS256.txt`，现取版本与哈希，下载仍强制
+SHA256；国内镜像 `registry.npmmirror.com/-/binary/node`）：资源服务器未备案期间，
+这是 `engine=host` 插件仍然可用的唯一路径。安装到
+`Runtime/node/<主版本>/`：解压到 `<主版本>.tmp-<rand>` → 旧目录改名 `<主版本>.prev` →
+新目录就位 → 成功则删 `.prev`。两个失败窗口都会自动回滚；进程在两次 rename 之间被
+强杀时，下次解析路径发现"目标缺失而 `.prev` 存在"会自动接回来。
+演练用 `MC_LINK_NODE_INSTALL_FAULT=after-backup|after-swap` 强制失败。
 
 ## 9. 批次与验收
 
@@ -216,32 +230,37 @@ Node 运行时由资源服务器下发清单 `runtime/node/<os>/manifest.json`
 |---|---|---|
 | B9 | 便携标记/RootLayout、`tracing`、`config.toml`、ADR/守卫 | `cargo test --lib portable` / `app_config` / `logging`；`check-arch` 绿 |
 | B10 | Node LTS 运行时、Host 骨架、supervisor/RPC | POC：冷启动 < 500 ms、ping p95 < 20 ms、崩溃 2 s 内重启、退出无残留 |
-| B11 | Node 插件迁入 Host（manifest v2、沙箱、peer、widget、双轨兼容） | 端到端 echo 插件；沙箱拒绝；旧 `process`/`bun` 回归 |
+| B11 | Node 插件迁入 Host（manifest v2、沙箱、peer、widget） | 端到端 echo 插件；沙箱拒绝；`process` 轨道回归 |
 | B12 | 契约/SDK/界面/文档 | `pnpm build`；schema 校验；旧页面 smoke |
 | B13 | `.prev`、hostRange、Win10 闸门、macOS 清理、更新停止顺序 | 故障注入 + 便携更新一次 |
 | B14 | 删除 Bun/旧 Node 兼容层，收紧守卫 | 全量测试 + 打包 smoke + 真实更新 |
 
-B10 是 Go/No-Go：未达标则停止 B11，只保留 B9/B13 的加固，Node 轨道继续用现状。
+B10 是 Go/No-Go：未达标则停止 B11，只保留 B9/B13 的加固。
 
-### 9.1 实施状态（2026-11-27）
+### 9.1 实施状态（2026-11-28）
 
 | 批次 | 状态 | 落地 |
 |---|---|---|
 | B9 | 完成 | `portable` / `bootstrap` / `logging` / `config.toml` |
-| B10 | 完成 | `src-tauri/src/node_host`（runtime/supervisor/rpc）+ `src-tauri/node-host`；`node_host::tests` 覆盖冷启动/崩溃重启/退出清场。**ping p95 尚未在目标机采样**，B13 的故障注入一并补测 |
-| B11 | 完成 | 清单 v2、`Provider::Host`、worker fork + CJS 钩子沙箱、peer 中转、widget 透传、旧 `process`/Bun 轨道保留 |
+| B10 | 完成 | `src-tauri/src/node_host`（runtime/supervisor/rpc）+ `src-tauri/node-host`；`node_host::tests` 覆盖冷启动/崩溃重启/退出清场。**ping p95 尚未在目标机采样** |
+| B11 | 完成 | 清单 v2、`Provider::Host`、worker fork + CJS 钩子沙箱、peer 中转、widget 透传 |
 | B12 | 完成 | `schemas/plugin.schema.json`、`scripts/check-plugin-schema.mjs`、`sdk/host`、设置页 Node Host 诊断、`插件系统设计.md` / 开发者指南 / 开发规范 |
-| B13 | 待做 | `.prev` 回滚已有基础（Node 运行时安装会写 `<major>.prev`），hostRange 闸门/更新停止顺序/Win10 闸门仍需专项 |
-| B14 | 待做 | 删除 Bun 兼容层 |
+| B13 | 完成 | `.prev` 回滚 + 崩溃恢复 + 故障注入（`SwapFault`，5 个单测覆盖成功/两个失败点/无旧版/崩溃现场）；`hostRange` 闸门（`PluginRecord::incompatibility`，扫描期禁用 + `plugin_list` 的 `compatible`/`disabledReason`）；Win10 闸门（`platform_gate.rs` + `installer/win10-gate.nsh`）；macOS 清理（`compile_error!`、vibrancy 分支、`macos-app` 资产、EasyTier macOS 产物全删）；更新前有序停机（`PluginManager::stop_for_exit`，async + 幂等） |
+| B14 | 完成 | 删除 `plugin/runtime.rs`（Bun 运行时）、`plugin_runtime_*` 命令、`launcher` 的 Bun 分支、`RuntimeEngine::Bun`、`sdk/node` 与 `node_e2e`；`runtime.engine` 改为必填且只接受 `host`（`bun`/缺失都在清单校验期报错）；根目录拼接收口到 `RootLayout`；守卫新增"根目录拼接 / Bun 残留 / node_host 日志"三条规则 |
 
-已知边界（与 B11 验收一致）：
+已知边界：
 
+- 本地插件包安装已接到插件页（「安装插件包」→ `plugin_install_file`，未签名需二次确认）；
+  市场安装仍依赖资源服务器 `plugins/market.json`，未备案期间只能走本地包。
+- Node 运行时清单已加官方源兜底（见 §8），但 `ping p95` 仍待在目标机采样。
 - `native.game.launch` 在 engine=host v1 返回 `not_supported`，耦合类插件继续走
-  `process`/Bun 轨道；开放它需要先把"游戏画像 → 可执行文件"的校验补齐。
+  `process` 轨道；开放它需要先把"游戏画像 → 可执行文件"的校验补齐。
 - `sandbox.fsRoots` 里的 `gameDirs` 目前解析为空数组：扫描结果（`LocalGameFound`）
-  只有进程名，没有安装目录；B13 与游戏目录登记一起补。
+  只有进程名，没有安装目录。
 - Host 的 peer 中转：Node↔Node 若目标在本 Host 已启动则本地投递；跨轨道与广播经
   Rust 中枢（`skipHost` 避免重复投递）。
+- B13 的"便携更新一次"属于**真机验收项**：本机只能验证到"停机顺序与 `.prev` 回滚"，
+  实际替换 exe / NSIS 覆盖安装需要在发布机按 `pnpm build:release` 跑一次。
 
 ## 10. 明确不做
 

@@ -163,6 +163,8 @@ pub(crate) async fn install_update_command(
     if route == InstallRoute::Plugin {
         match install_via_plugin(&app).await {
             Ok(version) => {
+                // 更新落地前的有序停机：见 `stop_for_update`。
+                stop_for_update(&app).await;
                 // Windows 上插件会在安装前让应用自行退出；其他平台需要我们重启
                 restart_after_delay(app, !cfg!(windows));
                 return Ok(InstallUpdateResult {
@@ -190,12 +192,35 @@ pub(crate) async fn install_update_command(
 
     let message = apply_update(&data_dir, &asset, &payload)?;
 
+    // 落地进程已接手、本进程必然要退出：先按顺序收掉子进程。
+    // 安装版（NSIS）会覆盖整个安装目录，Node Host 的 `node.exe` 与插件进程不退出，
+    // 安装器就会撞上"文件被占用"；顺序见 `PluginManager::stop_for_exit`。
+    stop_for_update(&app).await;
+
     // 落地进程（或安装器）正在等待本进程退出，稍等片刻让前端先把"正在重启"渲染出来
     restart_after_delay(app, false);
     Ok(InstallUpdateResult {
         restarting: true,
         message,
     })
+}
+
+/// 更新落地前的有序停机（幂等；插件子系统不可用时不做事）。
+///
+/// **只在确认即将退出时调用**：更新失败时应用要继续运行，此时停掉插件等于
+/// "更新失败顺带把联机弄坏了"。两处调用点都在 `*_update_command` 里"已经拿到
+/// 成功结果、下一步就是 exit/restart"的位置。
+///
+/// `async` 是必需的：`PluginManager::stop_for_exit` 要拿 tokio 的异步锁，
+/// 同步版 `shutdown()` 用的是 `blocking_lock`，在 runtime 线程上会 panic。
+async fn stop_for_update(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    let manager = app
+        .try_state::<Arc<crate::plugin::PluginManager>>()
+        .map(|state| state.inner().clone());
+    if let Some(manager) = manager {
+        manager.stop_for_exit().await;
+    }
 }
 
 /// 延迟重启/退出：让 `invoke` 的返回值先送达前端。

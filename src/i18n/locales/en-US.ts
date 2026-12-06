@@ -403,8 +403,26 @@ export default {
     fallback: "Fallback order",
     games: "Games",
     warnings: "Load warnings",
+    incompatible: "Incompatible host version",
+    incompatibleWith: "Requires core {range}",
+    engineHost: "Node Host",
     total: "{count} in total",
     matched: "{count} matched",
+    /** Local plugin package install (offline/developer path beside the market). */
+    install: "Install package",
+    installDialog: "MC Link plugin package",
+    installed: "Installed {name} {version}",
+    installFailed: "Failed to install plugin package",
+    unsignedTitle: "Unsigned plugin package",
+    unsignedConfirm:
+      "This package is not signed, so its origin and integrity cannot be verified. It will run as \"unsigned\" with only the minimal permissions (loopback listening, loopback connections, its own data directory). Install anyway?",
+    installAnyway: "Install anyway",
+    uninstall: "Uninstall",
+    uninstallTitle: "Uninstall plugin",
+    uninstallConfirm:
+      "Uninstall \"{name}\"? The plugin directory will be deleted, but its data directory is kept so a reinstall can resume where it left off.",
+    uninstalled: "Uninstalled \"{name}\"",
+    uninstallFailed: "Failed to uninstall",
   },
 
   // The Game page: market / games / plugins share one shell (views/GameView.vue)

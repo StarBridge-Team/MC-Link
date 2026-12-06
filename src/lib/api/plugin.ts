@@ -10,7 +10,6 @@ import type {
   PluginListResult,
   PluginNodeHostStatus,
   PluginNodeRuntimeStatus,
-  PluginRuntimeStatus,
   RoutePlan,
 } from "./types";
 
@@ -78,28 +77,11 @@ export async function reloadPlugins() {
 }
 
 /**
- * 查询共享 Node 运行时（Bun）的状态。
+ * 查询 Node Host 使用的 Node LTS 运行时状态。
  *
- * 不发网络请求：界面据此决定要不要显示「安装运行时」以及 Node 插件能否运行。
+ * 不发网络请求：界面据此决定要不要显示「安装运行时」以及 host 插件能否运行。
+ * （旧的共享 Bun 运行时随 B14 删除，Node 插件现在只有这一套运行时。）
  */
-export async function getPluginRuntime() {
-  return invoke<PluginRuntimeStatus>("plugin_runtime_status");
-}
-
-/**
- * 安装/修复共享运行时，返回实际安装的版本。
- *
- * 会下载约 90 MB 的产物（带 SHA256 校验与断点续传），因此可能耗时较久；
- * 失败时**必须**把错误展示出来——否则用户只会看到 Node 插件"加载失败"。
- *
- * 平时不需要手动调用：核心在拉起 Node 插件前会自动安装，并在启动时对
- * "已启用 Node 插件 + 运行时缺失"做一次后台预热。
- */
-export async function installPluginRuntime() {
-  return invoke<string>("plugin_runtime_install");
-}
-
-/** Node Host 使用的 Node LTS 运行时状态（不联网、不拉起 Host）。 */
 export async function getPluginNodeRuntime() {
   return invoke<PluginNodeRuntimeStatus>("plugin_node_runtime_status");
 }

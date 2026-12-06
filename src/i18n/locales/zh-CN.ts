@@ -401,8 +401,27 @@ export default {
     fallback: "回退顺序",
     games: "适用游戏",
     warnings: "加载告警",
+    /** hostRange 与当前核心不兼容（插件已被禁用，不是用户关的）。 */
+    incompatible: "宿主版本不兼容",
+    incompatibleWith: "需要核心 {range}",
+    engineHost: "Node Host",
     total: "共 {count} 个",
     matched: "匹配 {count} 个",
+    /** 本地插件包安装（市场之外的离线/开发者路径）。 */
+    install: "安装插件包",
+    installDialog: "MC Link 插件包",
+    installed: "已安装 {name} {version}",
+    installFailed: "安装插件包失败",
+    unsignedTitle: "插件包未签名",
+    unsignedConfirm:
+      "这个插件包没有签名，无法确认来源与完整性。它将以「未签名」身份运行，只获得最小权限（回环监听、连回环、读写自身数据）。仍要安装吗？",
+    installAnyway: "仍要安装",
+    uninstall: "卸载",
+    uninstallTitle: "卸载插件",
+    uninstallConfirm:
+      "确定卸载「{name}」？插件安装目录会被删除，但数据目录会保留，重新安装后可继续使用。",
+    uninstalled: "已卸载「{name}」",
+    uninstallFailed: "卸载失败",
   },
 
   // 「游戏」页：市场 / 游戏 / 插件 三个模式共用一套外壳（views/GameView.vue）

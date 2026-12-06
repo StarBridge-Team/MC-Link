@@ -55,7 +55,7 @@ pub fn install_from_file(
         ));
     }
 
-    let plugins_dir = data_dir.join("Plugins");
+    let plugins_dir = crate::portable::RootLayout::new(data_dir).plugins_dir();
     let staging_root = plugins_dir.join(STAGING);
     std::fs::create_dir_all(&staging_root)
         .map_err(|e| format!("创建临时目录失败: {e}"))?;
@@ -140,7 +140,9 @@ fn install_into(
 /// 不猜用户放在别处的文件。
 pub fn uninstall(data_dir: &Path, plugin_id: &str, remove_data: bool) -> Result<(), String> {
     crate::plugin::manifest::validate_plugin_id(plugin_id)?;
-    let target = data_dir.join("Plugins").join(plugin_id);
+    let target = crate::portable::RootLayout::new(data_dir)
+        .plugins_dir()
+        .join(plugin_id);
     if target.exists() {
         std::fs::remove_dir_all(&target)
             .map_err(|e| format!("删除插件目录失败（{}）: {e}", target.display()))?;
@@ -152,13 +154,12 @@ pub fn uninstall(data_dir: &Path, plugin_id: &str, remove_data: bool) -> Result<
                 .map_err(|e| format!("删除插件数据失败（{}）: {e}", data.display()))?;
         }
     }
-    // 会话文件也一并清掉：它是含 PSK 的临时产物，没有保留价值
-    let _ = std::fs::remove_file(
-        data_dir
-            .join("Plugins")
-            .join("runtime")
-            .join(format!("{plugin_id}.session.json")),
-    );
+    // 会话文件也一并清掉：它是含 PSK 的临时产物，没有保留价值。
+    // 路径走 `launcher::session_file`：与写入侧同一个规则，否则会留下孤儿文件。
+    let _ = std::fs::remove_file(crate::plugin::launcher::session_file(
+        &crate::plugin::launcher::session_dir(data_dir),
+        plugin_id,
+    ));
     Ok(())
 }
 

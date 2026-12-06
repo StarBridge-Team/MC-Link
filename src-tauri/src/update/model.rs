@@ -38,8 +38,6 @@ pub const KIND_INSTALLER: &str = "installer";
 pub const KIND_PORTABLE: &str = "portable";
 /// 可自动落地的资产类型：Linux AppImage（由官方更新插件安装；deb/rpm 插件不支持）。
 pub const KIND_APPIMAGE: &str = "appimage";
-/// 可自动落地的资产类型：macOS `.app.tar.gz`（由官方更新插件安装）。
-pub const KIND_MACOS_APP: &str = "macos-app";
 /// 仅用于手动下载的整包（便携 zip，含 `portable.txt`，供新用户首次下载）。
 pub const KIND_PORTABLE_ZIP: &str = "portable-zip";
 /// 仅用于手动下载：Flatpak 单文件包（`.flatpak`）。
@@ -255,7 +253,8 @@ fn prerelease_greater(a: &[String], b: &[String]) -> bool {
 /// 某种安装形态可自动落地的资产类型（按优先级）。
 ///
 /// "安装版"要按平台选不同的包形态，因为各平台的安装方式完全不同：
-/// Windows 交给 NSIS 安装器，Linux 只能自替换 AppImage，macOS 只能换 `.app`。
+/// Windows 交给 NSIS 安装器，Linux 只能自替换 AppImage。
+/// （macOS 不在平台矩阵里，见 `docs/plugin-gateway-reload.md` §4。）
 fn auto_kinds(mode: InstallMode) -> &'static [&'static str] {
     match mode {
         // 便携版反过来：目录里没有安装记录，替换 exe 就是全部。
@@ -267,8 +266,6 @@ fn auto_kinds(mode: InstallMode) -> &'static [&'static str] {
                 &[KIND_INSTALLER]
             } else if cfg!(target_os = "linux") {
                 &[KIND_APPIMAGE]
-            } else if cfg!(target_os = "macos") {
-                &[KIND_MACOS_APP]
             } else {
                 &[]
             }
@@ -440,17 +437,15 @@ mod tests {
     /// 安装版必须按**当前编译平台**挑对应的包形态。
     ///
     /// 这个用例被 `auto_kinds` 的平台分支决定，所以必须跟着平台走：
-    /// Windows → NSIS 安装器，Linux → AppImage，macOS → `.app.tar.gz`。
+    /// Windows → NSIS 安装器，Linux → AppImage。
     /// 早先只断言 `KIND_INSTALLER`，导致它在 Linux CI 上必然失败
     /// （`auto_kinds` 在 Linux 返回 `[KIND_APPIMAGE]`，`select_asset` 自然选不到安装器）。
     #[test]
     fn installed_mode_picks_installer_asset() {
         let (platform, kind, file) = if cfg!(windows) {
             ("windows-x86_64", KIND_INSTALLER, "setup.exe")
-        } else if cfg!(target_os = "linux") {
-            ("linux-x86_64", KIND_APPIMAGE, "app.AppImage")
         } else {
-            ("macos-x86_64", KIND_MACOS_APP, "app.app.tar.gz")
+            ("linux-x86_64", KIND_APPIMAGE, "app.AppImage")
         };
 
         let m = manifest(vec![
@@ -477,8 +472,8 @@ mod tests {
             assert_eq!(kinds, &[KIND_INSTALLER]);
         } else if cfg!(target_os = "linux") {
             assert_eq!(kinds, &[KIND_APPIMAGE]);
-        } else if cfg!(target_os = "macos") {
-            assert_eq!(kinds, &[KIND_MACOS_APP]);
+        } else {
+            assert!(kinds.is_empty(), "平台矩阵之外不应有可自动落地的包形态");
         }
     }
 

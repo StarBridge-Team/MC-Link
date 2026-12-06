@@ -97,9 +97,11 @@ pub enum RuntimeKind {
     Builtin,
     /// 独立子进程，通过回环 WebSocket 与核心通信。
     Process,
-    /// Node 脚本，由**核心提供的共享 Bun** 拉起（`entry` 必须是插件目录内的
-    /// `.js` / `.mjs` / `.cjs`；解释器路径由核心决定，见
-    /// [`crate::plugin::runtime`]）。
+    /// Node 脚本，由 Node Host 的隔离 worker 拉起（`entry` 必须是插件目录内的
+    /// `.js` / `.cjs`；解释器路径由核心决定，见 [`crate::node_host`]）。
+    ///
+    /// 旧轨道（核心拉起 Bun）已在 B14 删除：`kind = node` 必须同时声明
+    /// `engine = "host"`，否则校验期直接拒绝。
     Node,
 }
 
@@ -118,8 +120,11 @@ impl RuntimeKind {
 pub struct RuntimeSpec {
     pub kind: RuntimeKind,
     /// Node 轨道走哪套执行引擎；非 Node 轨道忽略。
+    ///
+    /// `None` = **未声明**。刻意不设默认值：旧清单（`kind = node` 且没有这个字段）
+    /// 必须在校验期被拒绝，而不是静默落到某一套引擎上。
     #[serde(default)]
-    pub engine: RuntimeEngine,
+    pub engine: Option<RuntimeEngine>,
     /// 相对于插件目录的可执行文件路径（`Process` 必填）。
     #[serde(default)]
     pub entry: Option<String>,
@@ -134,11 +139,18 @@ pub struct RuntimeSpec {
     pub env: BTreeMap<String, String>,
 }
 
+impl RuntimeSpec {
+    /// 是否走 Node Host 轨道（`kind = node` + `engine = host`）。
+    pub fn is_host(&self) -> bool {
+        self.kind == RuntimeKind::Node && self.engine == Some(RuntimeEngine::Host)
+    }
+}
+
 impl Default for RuntimeSpec {
     fn default() -> Self {
         Self {
             kind: RuntimeKind::Builtin,
-            engine: RuntimeEngine::Bun,
+            engine: None,
             entry: None,
             args: Vec::new(),
             workdir: None,
@@ -413,13 +425,26 @@ impl PluginManifest {
         Ok(())
     }
 
-    /// Host 引擎专属校验（engine=bun 时是空操作）。
+    /// Host 引擎专属校验；非 host 轨道只做一件事——拒绝"Node 却没有引擎"。
     fn validate_engine(&self) -> Result<(), String> {
-        if self.runtime.engine != RuntimeEngine::Host {
+        let Some(engine) = self.runtime.engine else {
+            // 未声明引擎：`process` / `builtin` 正常，`node` 一律拒绝。
+            // 这条是 B14 的关键：旧清单（`kind: node` 且没有 engine）不能因为
+            // "有默认值"而静默落到某套引擎上。
+            if self.runtime.kind == RuntimeKind::Node {
+                return Err(
+                    "runtime.kind=node 必须声明 runtime.engine=\"host\"（旧 Bun 轨道已在 0.6.x \
+                     移除，见 docs/plugin-gateway-reload.md §10）"
+                        .to_string(),
+                );
+            }
             return Ok(());
-        }
+        };
         if self.runtime.kind != RuntimeKind::Node {
-            return Err("engine=host 只能用于 runtime.kind=node 的插件".to_string());
+            return Err(format!(
+                "runtime.engine=\"{}\" 只能用于 runtime.kind=node 的插件",
+                engine.as_str()
+            ));
         }
         if self.manifest_version < 2 {
             return Err("engine=host 需要 manifestVersion=2".to_string());
@@ -455,7 +480,7 @@ impl PluginManifest {
     ///
     /// 返回 `Err` 表示清单写坏了（语法错误），`Ok(false)` 表示正常的版本不兼容。
     pub fn host_compatible(&self, app_version: &str) -> Result<bool, String> {
-        if self.runtime.engine != RuntimeEngine::Host {
+        if !self.runtime.is_host() {
             return Ok(true);
         }
         let range = self

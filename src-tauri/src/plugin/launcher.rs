@@ -46,6 +46,16 @@ pub fn session_file(runtime_dir: &Path, plugin_id: &str) -> PathBuf {
     runtime_dir.join(format!("{}.session.json", plugin_id))
 }
 
+/// 会话文件所在目录（`Plugins/runtime/`）。
+///
+/// 放在这里而不是让调用方自己拼：卸载插件时要按同一个规则删会话文件，
+/// 两处规则不一致就会留下含 PSK 的孤儿文件。
+pub fn session_dir(data_dir: &Path) -> PathBuf {
+    crate::portable::RootLayout::new(data_dir)
+        .plugins_dir()
+        .join("runtime")
+}
+
 /// 写入会话文件并返回路径。
 #[allow(clippy::too_many_arguments)]
 pub fn write_session_file(
@@ -84,14 +94,14 @@ pub fn write_session_file(
 /// 插件据此完成 PSK 挑战-应答。**没有它插件连不上核心**——这是外部插件
 /// 唯一的密钥交付路径。
 ///
-/// # 两条启动轨道
+/// # 只服务原生 `process` 轨道
 ///
-/// - `runtime.kind = "process"`：直接执行 `runtime.entry`（插件目录内的可执行文件）；
-/// - `runtime.kind = "node"`：用**核心提供的共享 Bun** 执行 `runtime.entry`
-///   （脚本路径仍在插件目录内，且同样过 `is_within`）。
+/// `runtime.kind = "process"`：直接执行 `runtime.entry`（插件目录内的可执行文件）。
+/// Node 插件**不**走这里：它们由 Node Host 以 fork worker 的形式拉起
+/// （`manager::launch_host`），既不需要会话文件，也不经过回环网关。
 ///
-/// 两条轨道之后共用同一套"会话文件 + 参数占位符 + 环境白名单"逻辑——插件看到的
-/// 会话契约完全一致，换轨道不需要改插件代码。
+/// B14 删除了"核心用共享 Bun 执行 Node 脚本"的旧轨道，因此这里遇到
+/// `kind = node` 会明确报错，而不是换一个解释器顶替。
 pub fn spawn(
     record: &PluginRecord,
     endpoint: &str,
@@ -129,7 +139,7 @@ pub fn spawn(
         ));
     }
 
-    let runtime_dir = data_dir.join("Plugins").join("runtime");
+    let runtime_dir = session_dir(data_dir);
     // 可写状态统一放 PluginData/：写进插件目录会让目录级验签失败（见 plugin_data）
     let plugin_data = crate::plugin::plugin_data::ensure(data_dir, record.id())?;
     let session = write_session_file(
@@ -145,12 +155,13 @@ pub fn spawn(
     let mut cmd = match manifest.runtime.kind {
         RuntimeKind::Process => std::process::Command::new(&entry),
         RuntimeKind::Node => {
-            // 解释器由核心决定，清单无权指定（见 `plugin::runtime`）
-            let bun = crate::plugin::runtime::resolve(data_dir)?;
-            let mut cmd = std::process::Command::new(bun);
-            // 脚本作为第一个参数：`bun <entry> [args...]`
-            cmd.arg(&entry);
-            cmd
+            // B14 删除了"核心拉起 Bun + 回环 WebSocket"的旧 Node 轨道。Node 插件现在
+            // 一律走 Node Host 的 worker（`manager::launch_host`），不该出现在这里。
+            // 真走到了说明清单校验或路由有缺口——明确报错，不要悄悄用别的解释器顶替。
+            return Err(format!(
+                "插件 {} 是 Node 轨道（engine=host），应由 Node Host 拉起，不应该由核心直接启动",
+                record.id()
+            ));
         }
         RuntimeKind::Builtin => {
             return Err(format!("内置插件 {} 不应被拉起", record.id()));

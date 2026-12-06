@@ -66,6 +66,14 @@ export interface PluginInfo {
   connectedAt: number | null;
   /** 运行时轨道：`builtin` / `process` / `node`。 */
   runtime: string;
+  /** Node 轨道的执行引擎：`host`（`bun` 轨道已在 0.6.x 移除）。 */
+  engine: string;
+  /** `engine=host` 声明的核心版本区间（如 `>=0.6.0 <0.7.0`）；非 host 为 null。 */
+  hostRange: string | null;
+  /** 当前核心能否运行这枚插件（`hostRange` 不兼容时为 false，且已被禁用）。 */
+  compatible: boolean;
+  /** 不兼容时给用户看的原因；兼容为 null。 */
+  disabledReason: string | null;
   /** 已授予的权限（稳定名数组）。 */
   permissions: string[];
   /** 因信任等级上限被拒的权限。 */
@@ -170,14 +178,7 @@ export interface PluginGateway {
 export type PluginEvent =
   | { type: "connected"; pluginId: string }
   | { type: "disconnected"; pluginId: string; reason: string }
-  | { type: "event"; pluginId: string; topic: string; data: unknown }
-  | {
-      /** 共享运行时的后台安装进度（只在真有 Node 插件时出现）。 */
-      type: "runtime";
-      state: "downloading" | "ready" | "failed";
-      version: string | null;
-      message: string | null;
-    };
+  | { type: "event"; pluginId: string; topic: string; data: unknown };
 
 // ===== 插件包安装（后端 plugin/install.rs） =====
 
@@ -231,29 +232,6 @@ export interface WidgetView {
   title: string;
   subtitle: string;
   nodes: WidgetNode[];
-}
-
-// ===== 共享运行时（后端 plugin/runtime.rs） =====
-
-/**
- * Node 插件共用的 Bun 运行时状态。
- *
- * `source` 为 `dev-override` 时说明当前用的是开发期覆盖（`MC_LINK_BUN`），
- * 不代表用户机器上真的装好了运行时。
- */
-export interface PluginRuntimeStatus {
-  /** 固定 `node`。 */
-  kind: string;
-  /** 是否已就绪（能直接拉起 Node 插件）。 */
-  installed: boolean;
-  /** 实际可用版本；未安装为 `null`。 */
-  version: string | null;
-  /** 可执行文件路径；未安装为 `null`。 */
-  path: string | null;
-  /** 核心锁定的版本（用户不应自己升级运行时）。 */
-  pinnedVersion: string;
-  /** `installed` / `dev-override` / `missing`。 */
-  source: "installed" | "dev-override" | "missing" | string;
 }
 
 // ===== engine=host：Node LTS 运行时与 Host 状态（后端 node_host） =====

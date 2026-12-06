@@ -90,6 +90,8 @@ pub(crate) fn plugin_list(
         let methods = crate::plugin::manifest::normalize_methods(&manifest.methods);
         // 运行期状态：`enabled` 只说明"允许运行"，不代表"正在运行"
         let health = manager.health(&manifest.id);
+        // 兼容性：不兼容时扫描期已禁用，界面需要那"一句原因"来解释开关为什么灰着
+        let incompatible = record.incompatibility();
 
         let haystack = [
             manifest.id.as_str(),
@@ -124,6 +126,11 @@ pub(crate) fn plugin_list(
             "alive": health.alive,
             "connectedAt": health.connected_at,
             "runtime": manifest.runtime.kind.as_str(),
+            // `engine` 与 `hostRange`：界面据此说明"这枚插件走哪条轨道、为什么被禁用"
+            "engine": manifest.runtime.engine.map(|e| e.as_str()),
+            "hostRange": manifest.host_range,
+            "compatible": incompatible.is_none(),
+            "disabledReason": incompatible,
             "permissions": record.permissions.allowed(),
             "deniedByCeiling": record.permissions.denied_by_ceiling(),
             "declaredPermissions": manifest.permissions,

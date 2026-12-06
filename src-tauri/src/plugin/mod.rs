@@ -64,14 +64,11 @@ pub mod manifest;
 pub mod market;
 pub mod package;
 pub mod peer;
-#[cfg(test)]
-mod node_e2e;
 pub mod permission;
 pub mod plugin_data;
 pub mod protocol;
 pub mod registry;
 pub mod router;
-pub mod runtime;
 pub mod session;
 pub mod trust;
 pub mod widget;

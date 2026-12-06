@@ -6,15 +6,24 @@ import PluginCard from "../../components/plugin/PluginCard.vue";
 import InfoBar from "../../components/ui/InfoBar.vue";
 import SettingCard from "../../components/ui/SettingCard.vue";
 import { useGameSearch } from "../../composables/useGameSearch";
-import { showError, showSuccess } from "../../composables/useToast";
+import {
+  confirmAction,
+  messageOf,
+  showError,
+  showSuccess,
+  showWarning,
+} from "../../composables/useToast";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   getPluginGateway,
+  installPluginPackage,
   listPlugins,
   onPluginEvent,
   reloadPlugins,
   setPluginBlocked,
   setPluginEnabled,
   setPluginGrants,
+  uninstallPlugin,
 } from "../../lib/api/plugin";
 import type { PluginFacets, PluginGateway, PluginInfo } from "../../lib/api/types";
 
@@ -45,6 +54,8 @@ const currentPlatform = ref("");
 const loading = ref(false);
 const error = ref<string | null>(null);
 const gateway = ref<PluginGateway | null>(null);
+const installing = ref(false);
+const uninstalling = ref<string | null>(null);
 
 // 搜索词不在这里：它在「游戏」页的工具栏上（`useGameSearch`），本组件只订阅插件模式那个
 const filter = reactive({
@@ -176,8 +187,76 @@ async function reload() {
   }
 }
 
-function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+/**
+ * 选择本地插件包并安装。
+ *
+ * 这是市场之外的离线/开发者路径：市场清单在资源服务器上，拿不到时用户仍然应该
+ * 能把自己手上的 `.mclink-plugin` 装进来。文件路径必须走原生对话框——WebView 的
+ * `File` 对象拿不到真实路径，后端的安装器需要路径才能做原子落盘。
+ */
+async function installPackage() {
+  let path: string | null;
+  try {
+    path = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: t("plugins.installDialog"), extensions: ["mclink-plugin"] }],
+    });
+  } catch (e) {
+    showError(`${t("plugins.installFailed")}: ${messageOf(e)}`);
+    return;
+  }
+  if (!path) return;
+  await installFrom(path);
+}
+
+async function installFrom(path: string, allowUnsigned = false) {
+  installing.value = true;
+  try {
+    const result = await installPluginPackage(path, allowUnsigned);
+    showSuccess(t("plugins.installed", { name: result.name, version: result.version }));
+    if (result.warnings.length > 0) showWarning(result.warnings.join(" / "));
+    await Promise.all([load(), loadGateway()]);
+  } catch (e) {
+    const message = messageOf(e);
+    // 未签名是唯一需要用户二次确认的失败分支；后端用固定文案表达，
+    // 其余失败（清单非法、体积超限、验签失败）都要原样展示，不能吞掉。
+    if (!allowUnsigned && message.includes("未签名")) {
+      installing.value = false;
+      const ok = await confirmAction({
+        title: t("plugins.unsignedTitle"),
+        message: t("plugins.unsignedConfirm"),
+        confirmText: t("plugins.installAnyway"),
+      });
+      if (ok) {
+        await installFrom(path, true);
+        return;
+      }
+      return;
+    }
+    showError(`${t("plugins.installFailed")}: ${message}`);
+  } finally {
+    installing.value = false;
+  }
+}
+
+async function uninstall(plugin: PluginInfo) {
+  const ok = await confirmAction({
+    title: t("plugins.uninstallTitle"),
+    message: t("plugins.uninstallConfirm", { name: plugin.name }),
+    confirmText: t("plugins.uninstall"),
+  });
+  if (!ok) return;
+  uninstalling.value = plugin.id;
+  try {
+    await uninstallPlugin(plugin.id, false);
+    showSuccess(t("plugins.uninstalled", { name: plugin.name }));
+    await Promise.all([load(), loadGateway()]);
+  } catch (e) {
+    showError(`${t("plugins.uninstallFailed")}: ${messageOf(e)}`);
+  } finally {
+    uninstalling.value = null;
+  }
 }
 
 onMounted(async () => {
@@ -222,6 +301,10 @@ onUnmounted(() => {
             v{{ gateway.protocolVersion }} · {{ gateway.subprotocol }}
           </span>
           <span class="grow" />
+          <m3e-button size="small" :disabled="installing" @click="installPackage">
+            <m3e-icon slot="icon" name="upload" />
+            <span>{{ t("plugins.install") }}</span>
+          </m3e-button>
           <m3e-button size="small" @click="reload">
             <m3e-icon slot="icon" name="sync" />
             <span>{{ t("plugins.reload") }}</span>
@@ -275,9 +358,11 @@ onUnmounted(() => {
             :key="plugin.id"
             :style="{ '--stagger-index': index }"
             :plugin="plugin"
+            :busy="uninstalling === plugin.id"
             @toggle-enabled="(v) => toggleEnabled(plugin, v)"
             @toggle-blocked="(v) => toggleBlocked(plugin, v)"
             @save-permissions="(v) => savePermissions(plugin, v)"
+            @uninstall="uninstall(plugin)"
           />
         </div>
 
