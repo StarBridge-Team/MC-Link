@@ -219,6 +219,9 @@ mod tests {
         cleanup(&dir);
     }
 
+    // 以下四条只对 Windows 有意义：`inspect` 在非 Windows 上恒返回"安装版"，
+    // 不读任何标记（见 `inspect` 的平台差异说明）。不加门控会让 Linux CI 全红。
+    #[cfg(windows)]
     #[test]
     fn valid_flag_has_magic_and_no_warning() {
         let dir = temp_dir("flag");
@@ -230,6 +233,7 @@ mod tests {
         cleanup(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn flag_with_trailing_whitespace_is_accepted() {
         let dir = temp_dir("flag-space");
@@ -238,6 +242,7 @@ mod tests {
         cleanup(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn invalid_magic_is_rejected() {
         let dir = temp_dir("bad-magic");
@@ -247,6 +252,7 @@ mod tests {
         cleanup(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn flag_as_directory_is_rejected() {
         let dir = temp_dir("flag-dir");

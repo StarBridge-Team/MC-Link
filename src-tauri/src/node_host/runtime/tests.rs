@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 
 fn temp_layout() -> RootLayout {
@@ -7,6 +9,16 @@ fn temp_layout() -> RootLayout {
     ));
     std::fs::create_dir_all(&root).unwrap();
     RootLayout::new(root)
+}
+
+/// 按平台写入 `node(.exe)`：Unix 下它在 `bin/` 子目录，必须先建父目录
+/// （Windows 平铺，父目录就是安装目录本身）。少了这一步 Linux CI 会全红。
+fn write_node_exe(dir: &Path, bytes: &[u8]) {
+    let exe = node_exe(dir);
+    if let Some(parent) = exe.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&exe, bytes).unwrap();
 }
 
 #[test]
@@ -25,7 +37,7 @@ fn installed_layout_is_detected() {
     let layout = temp_layout();
     let dir = node_dir(&layout, "24");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(node_exe(&dir), b"fake").unwrap();
+    write_node_exe(&dir, b"fake");
     std::fs::write(
         state_path(&dir),
         serde_json::json!({ "version": "24.11.1", "sha256": "ab", "installed_at": 1 })
@@ -82,7 +94,7 @@ fn swap_fixture(tag: &str) -> (RootLayout, PathBuf, PathBuf, PathBuf) {
     let prev = prev_dir(&layout, "24");
     // 旧运行时：带安装记录，删掉就再也回不来
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(node_exe(&dir), b"old-node").unwrap();
+    write_node_exe(&dir, b"old-node");
     std::fs::write(
         state_path(&dir),
         serde_json::json!({ "version": "24.1.0", "sha256": "ab", "installed_at": 1 })
@@ -92,7 +104,7 @@ fn swap_fixture(tag: &str) -> (RootLayout, PathBuf, PathBuf, PathBuf) {
     // 新运行时：解压结果（顶层就是包根目录）
     let staging = layout.node_runtime_dir().join("24.tmp-test");
     std::fs::create_dir_all(&staging).unwrap();
-    std::fs::write(node_exe(&staging), b"new-node").unwrap();
+    write_node_exe(&staging, b"new-node");
     std::fs::write(
         state_path(&staging),
         serde_json::json!({ "version": "24.2.0", "sha256": "cd", "installed_at": 2 })
