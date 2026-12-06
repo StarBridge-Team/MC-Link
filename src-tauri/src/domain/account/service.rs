@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use crate::persist;
 
 use super::model::{AccountFile, OfflineAccount};
+use super::now_ms;
 use super::uuid::offline_uuid;
 
 /// 账号服务：`Setting/account.yml` 的**唯一**读写方。
@@ -78,13 +79,6 @@ fn validate(name: &str) -> Result<(), String> {
         return Err("玩家名不能包含控制字符".to_string());
     }
     Ok(())
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -105,6 +105,97 @@ for (const file of files) {
   }
 }
 
+// 3) Rust 新模块的日志只能走 tracing / stderr，禁止 stdout 直写：
+//    Node Host 的 stdout 是 JSON-RPC 协议帧，把日志混进去会让对端解析失败。
+//    只约束本次新增的地基模块；既有模块的 eprintln 迁移是独立批次。
+const NO_DIRECT_LOG_DIRS = [
+  "src-tauri/src/portable/",
+  "src-tauri/src/logging/",
+  "src-tauri/src/bootstrap/",
+  "src-tauri/src/node_host/",
+];
+for (const file of files) {
+  const path = rel(file);
+  if (!NO_DIRECT_LOG_DIRS.some((prefix) => path.startsWith(prefix))) continue;
+  // 测试文件不拦：它们本来就要把 `[skip]` 之类的提示打到控制台
+  if (/(^|\/)(tests?|__tests__)\//.test(path) || /tests?\.(rs|ts)$/.test(path)) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  const testStart = testRegionStart(lines);
+  lines.forEach((line, index) => {
+    if (index >= testStart) return;
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) return;
+    if (/\b(?:println|eprintln|print|eprint)!\s*\(/.test(line)) {
+      errors.push(
+        `${path}:${index + 1} 直接使用 print 宏：新模块请用 tracing（stderr）或 writeln!(stderr)`,
+      );
+    }
+  });
+}
+
+// 4) 数据根目录只有一个来源：`portable::RootLayout`。
+//    CLAUDE.md §8.7：不得在新代码里自行 `join("Plugins")` / `join("Runtime")`。
+//    同一个名字在两个地方拼错一次，两个子系统就会看到不同的目录，而且只在
+//    "插件装了但列表是空的"这种症状里体现出来。
+const LAYOUT_SOURCE = "src-tauri/src/portable/layout.rs";
+const isTestPath = (p) =>
+  /(^|\/)(tests?|__tests__)\//.test(p) || /tests?\.(rs|ts)$/.test(p);
+
+/**
+ * 内联测试模块的起始行号。
+ *
+ * 约定：文件末尾的 `#[cfg(test)]` 之后全部按测试处理。用例里当然会自己拼
+ * `join("Plugins")` 造临时目录，那是测试夹具，不是第二个目录来源。
+ */
+function testRegionStart(lines) {
+  const idx = lines.findIndex((line) => line.trimStart().startsWith("#[cfg(test)]"));
+  return idx === -1 ? lines.length : idx;
+}
+
+const ROOT_JOIN = /join\(\s*"(Plugins|PluginData|Runtime|Logs)"/;
+for (const file of files) {
+  const path = rel(file);
+  if (!path.startsWith("src-tauri/src/") || path === LAYOUT_SOURCE) continue;
+  if (isTestPath(path)) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  const testStart = testRegionStart(lines);
+  lines.forEach((line, index) => {
+    if (index >= testStart) return;
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) return;
+    if (ROOT_JOIN.test(line)) {
+      errors.push(
+        `${path}:${index + 1} 自行拼接数据根目录：请用 portable::RootLayout（唯一来源）`,
+      );
+    }
+  });
+}
+
+// 5) 已删除的 Bun 轨道不得复活（B14）。
+//
+//    这条守卫的价值不在"现在有没有"，而在于半年后有人照着旧文档（或旧 SDK）
+//    把 `Runtime/bun.exe`、`plugin_runtime_install` 又加回来：那时不会有人记得
+//    为什么删掉它。允许注释里提到它（用于解释历史），只拦代码行。
+const BUN_RESIDUE =
+  /\b(RuntimeEngine::Bun|BUN_PINNED_VERSION|MC_LINK_BUN|plugin_runtime_install|plugin_runtime_status|bun_file_name)\b/;
+for (const file of files) {
+  const path = rel(file);
+  if (!(path.startsWith("src-tauri/src/") || path.startsWith("src/"))) continue;
+  if (isTestPath(path)) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  const testStart = testRegionStart(lines);
+  lines.forEach((line, index) => {
+    if (index >= testStart) return;
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("*") || trimmed.startsWith("//")) return;
+    if (BUN_RESIDUE.test(line)) {
+      errors.push(
+        `${path}:${index + 1} 出现已删除的 Bun 轨道符号：Node 插件只走 Node Host（见 docs/plugin-gateway-reload.md §10）`,
+      );
+    }
+  });
+}
+
 // ------------------------------------------------------------------
 // warn：文件体积与待办
 // ------------------------------------------------------------------

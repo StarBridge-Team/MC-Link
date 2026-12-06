@@ -85,7 +85,11 @@ Tauri 2 + Vue 3 + TypeScript 桌面客户端（`src/` + `src-tauri/`），外加
 | 场景 | 谁落地 | 读哪份清单 |
 |---|---|---|
 | Windows **便携版** | 自研（`update/install.rs`，替换 exe） | `latest.json` |
-| Windows **安装版** / Linux / macOS | 官方插件 `tauri-plugin-updater` | `tauri.json` |
+| Windows **安装版** / Linux | 官方插件 `tauri-plugin-updater` | `tauri.json` |
+
+> 落地前必须先按顺序收掉子进程（`PluginManager::stop_for_exit`）：引擎/房间 → 外部
+> 插件进程 → Node Host → 网关。安装版 NSIS 会覆盖整个安装目录，`node.exe` 还活着就是
+> "文件被占用"。**顺序写在一处**，不要在命令里另写一套。
 
 - **能不能自更新，先看构建渠道**（`src-tauri/src/build_channel.rs`）：
   只有发布流程产出的 `official` 构建允许自动更新；`dev` 连检查都不发起；
@@ -129,10 +133,61 @@ Tauri 2 + Vue 3 + TypeScript 桌面客户端（`src/` + `src-tauri/`），外加
     （`ui/WidgetLayer.vue`）+ 背景音视频控制面板
 - 会话命令为 `room_prepare / room_start_host / room_join / room_leave / room_snapshot /
   room_refresh / room_list`；`connect_*` 只剩扫描与缓存查询
-- **待做**：`widget` 类插件的**运行时**（第三方挂件/页面注入与沙箱）、插件市场的服务器清单
-  与真实插件包、设置级联的"跨分区字段继承"（当前只到优先级去重）、`zh-TW` 文案
-- 已就绪、可直接复用：插件系统后端（8 命令 + 回环网关 + 权限）、内置联机引擎
-  （`engine/easytier`：产物表 + SHA256 校验下载 + 进程/CLI 管理）、自动更新全链路、
-  OOBE 后端与界面、i18n 基础设施（现有 `zh-CN` / `en-US`，0.6.x 要补 `zh-TW`）、
-  `@m3e/web` 前端外壳
-- 已知缺口：第三方 `widget` / `page` 插件尚无沙箱运行时；检测类/耦合类插件只有接口与路由，无内置实现
+- **B9–B14 已完成**：
+  - B9：便携标记 / `RootLayout` / `tracing` / `config.toml`
+  - B10：`node_host/`（Node LTS 运行时 + supervisor + stdio NDJSON RPC）+ `src-tauri/node-host/`
+  - B11：清单 v2（`manifestVersion` / `engine` / `hostRange` / `sandbox`）、`Provider::Host`、
+    worker fork + CJS 钩子 + Node Permission Model、peer 中转、widget 透传
+  - B12：`schemas/plugin.schema.json` + `pnpm check:plugin-schema`、`sdk/host`、设置页
+    Node Host 诊断（`plugin_node_host_status` / `plugin_node_host_restart`）、文档收口
+  - B13：Node 运行时 `.prev` 回滚 + 故障注入（`MC_LINK_NODE_INSTALL_FAULT`）、`hostRange`
+    闸门（扫描期禁用 + `plugin_list` 的 `compatible`/`disabledReason`）、Win10 闸门
+    （`platform_gate.rs` + `installer/win10-gate.nsh`）、macOS 清理（`compile_error!` 挡住构建）、
+    更新前有序停机（`PluginManager::stop_for_exit`）
+  - B14：删除 Bun 轨道（`plugin/runtime.rs`、`engine=bun`、`plugin_runtime_*` 命令、
+    `sdk/node`）、根目录唯一来源收口、守卫新增"根目录拼接 / Bun 残留"两条规则
+- 其它待做：`widget` 类插件的第三方运行时（当前 host 轨道已能返回声明式视图）、插件市场
+  的服务器清单与真实插件包、设置级联的"跨分区字段继承"（当前只到优先级去重）、`zh-TW` 文案
+- 已知缺口（B11 边界）：`native.game.launch` 在 engine=host v1 返回 `not_supported`；
+  `sandbox.fsRoots` 的 `gameDirs` 暂无安装目录来源；检测类/耦合类插件只有接口与路由，
+  无内置实现
+
+## 8. 插件网关重构（B9–B14，2026-11-27 起）
+
+> 目标与批次见 `docs/plugin-gateway-reload.md`，决策见 `docs/adr/0001-plugin-gateway-reload.md`。
+> 本节的约束优先于旧文档中与它冲突的 Node Host/Rust 插件描述。
+
+1. **Node Host 只接管 Node 轨道**（`runtime.engine = "host"`）。`builtin` 与原生
+   `process` 插件继续走现有路径；不得把房间/设置/更新/账号权威搬到 Node。
+2. **信任与权限的权威在 Rust**。Host 只接收 Rust 下发的描述符，并在代理层做第二次
+   检查；不得让 Host 自行判定验签、信任等级或用户授权。
+3. **stdout 只走协议帧**。Rust 日志用 `tracing` 写 stderr/文件；Host 日志用 pino 的
+   JSON 行格式写 stderr（`node-host/log.cjs` 为零依赖实现）。新增模块禁止
+   `println!`/`eprintln!`（`scripts/check-arch.mjs` 已拦）。
+4. **Rust ↔ Host 协议**：stdio、换行分隔 JSON、UTF-8 无 BOM；帧上限 4 MiB；请求按 `id`
+   关联并带超时。协议破坏性变更必须升版本并同步 `docs/plugin-gateway-reload.md`。
+5. **不新增第二个前端 IPC 出口**。插件 widget 仍走声明式视图 + 现有 Tauri 命令；
+   `plugin-event` 按 `pluginId` 区分来源。房间事件继续带 `sessionId` + `rev`。
+6. **不做第三方 Rust `libloading` 插件**。原生第三方插件必须进程隔离；官方内置能力
+   直接编译在核心里，不为了"插件化"引入无隔离的 FFI 入口。
+7. **根目录只有一个来源**：`portable::RootLayout` 与 `portable::inspect`。不得在新代码里
+   自行 `join("Plugins")` / `join("Runtime")`；便携标记只认 `MCLINK-PORTABLE-V1`，
+   旧标记仅兼容，且必须是普通文件（拒绝符号链接）。
+8. **`config.toml` 只放后端运行参数**（日志、Node Host、网关并发）；用户设置继续走
+   `Setting/*.yml` 与 `persist` 契约。配置损坏必须隔离原文件后使用默认值，不得覆盖。
+9. **Node 运行时只有一套**：官方 Node LTS + SHA256 + 安全解压 + 原子替换 + `.prev`
+   回滚（含崩溃恢复）。**Bun 轨道已删除**：清单 `engine` 只接受 `"host"`，`kind=node`
+   必须显式声明它；`plugin_runtime_*` 命令与 `sdk/node` 已移除,不得复活
+   （`scripts/check-arch.mjs` 会拦）。清单 `hostRange` 不兼容时在扫描期就禁用插件
+   并给出原因，不得崩溃。
+   **清单来源固定为"自家资源服务器 → 官方源"**：资源服务器 `runtime/node/<os>/manifest.json`
+   拉不到时，从 `nodejs.org/dist/latest-v<major>.x/SHASUMS256.txt` 现取版本与哈希
+   （`node_host/runtime/manifest.rs`）。不要改成只依赖资源服务器——它未备案时会让所有
+   `engine=host` 插件直接不可用；也不要把版本/哈希写死（补丁版本一涨就失效）。
+   插件页的「安装插件包」是市场之外的本地入口（`@tauri-apps/plugin-dialog` 选文件 →
+   `plugin_install_file`），未签名包必须由用户二次确认（`confirmAction`）。
+10. **数据根不迁移**：便携 = exe 同目录；安装版 = Tauri `app_data_dir`。不得把安装版
+    写到 Program Files，也不得为了"对齐文档"把老用户数据搬去 `%LOCALAPPDATA%`。
+11. **平台矩阵只有 Windows 10 1809+ 与 Linux**：`platform_gate.rs` 在启动期挡掉更低
+    版本（安装器侧 `installer/win10-gate.nsh` 同样挡一次），macOS 由 `compile_error!`
+    挡住构建。**不要**为了"顺手兼容"加回 macOS 分支：那些分支从未被验证过。

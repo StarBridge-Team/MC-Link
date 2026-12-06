@@ -2,11 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   GameListResult,
+  InstalledPlugin,
   MarketManifest,
   PluginEvent,
   PluginGateway,
   PluginListQuery,
   PluginListResult,
+  PluginNodeHostStatus,
+  PluginNodeRuntimeStatus,
   RoutePlan,
 } from "./types";
 
@@ -71,6 +74,50 @@ export async function setPluginBlocked(pluginId: string, blocked: boolean) {
 /** 重新扫描插件目录，返回本次的告警列表。 */
 export async function reloadPlugins() {
   return invoke<string[]>("plugin_reload");
+}
+
+/**
+ * 查询 Node Host 使用的 Node LTS 运行时状态。
+ *
+ * 不发网络请求：界面据此决定要不要显示「安装运行时」以及 host 插件能否运行。
+ * （旧的共享 Bun 运行时随 B14 删除，Node 插件现在只有这一套运行时。）
+ */
+export async function getPluginNodeRuntime() {
+  return invoke<PluginNodeRuntimeStatus>("plugin_node_runtime_status");
+}
+
+/** 安装/修复 Node LTS 运行时（下载 + SHA256 + 原子替换）。 */
+export async function installPluginNodeRuntime() {
+  return invoke<string>("plugin_node_runtime_install");
+}
+
+/** Node Host 状态（开关、协议、Node 版本、活跃 worker）。 */
+export async function getPluginNodeHost() {
+  return invoke<PluginNodeHostStatus>("plugin_node_host_status");
+}
+
+/** 重启 Node Host；未启动时会直接拉起。 */
+export async function restartPluginNodeHost() {
+  return invoke<PluginNodeHostStatus>("plugin_node_host_restart");
+}
+
+/**
+ * 从本地文件安装插件包（`.mclink-plugin`，tar.gz）。
+ *
+ * `allowUnsigned` 为 `true` 表示用户已确认"我知道它没签名"；否则未签名包会被拒绝。
+ * 通过后按未签名安装并**显式启用**（安装本身就是明确的用户动作）。
+ */
+export async function installPluginPackage(path: string, allowUnsigned = false) {
+  return invoke<InstalledPlugin>("plugin_install_file", { path, allowUnsigned });
+}
+
+/**
+ * 卸载插件。
+ *
+ * `removeData = false` 时保留 `<data_dir>/PluginData/<id>/`（下次装回来还能用）。
+ */
+export async function uninstallPlugin(pluginId: string, removeData = false) {
+  return invoke<void>("plugin_uninstall", { pluginId, removeData });
 }
 
 /**

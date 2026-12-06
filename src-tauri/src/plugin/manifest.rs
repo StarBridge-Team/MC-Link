@@ -6,9 +6,18 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::plugin::permission::Permission;
+
+// 展示维度的归一化（工作方式/平台/标签）单独成模块：它们与结构校验是两条路，
+// 混在一起会让"哪条该严格"变得难以判断。这里再导出，调用方路径保持不变。
+mod engine;
+mod normalize;
+mod paths;
+pub use engine::{RuntimeEngine, SandboxSpec};
+pub use normalize::*;
+pub use paths::*;
 
 /// 清单文件名。
 pub const MANIFEST_FILE: &str = "plugin.json";
@@ -33,127 +42,6 @@ pub enum PluginKind {
     Widget,
     /// 工具类：不参与联机链路的小工具（脚本、批处理、辅助面板等）。
     Utility,
-}
-
-/// 工作方式：插件靠什么把局域网暴露给对端。
-///
-/// 与自由 `tags` 的区别在于**它必须可靠**——界面上的"按方式筛选"与 OOBE 的
-/// 推荐展示都直接依赖它，所以这里是枚举而非字符串：写错的取值会在解析期被拒，
-/// 不会变成筛选栏里第四个莫名的选项。
-///
-/// 刻意与"具体用什么软件"解耦：`bundled` 只说明"打包了第三方本体"，
-/// 具体是哪个软件由插件自己声明（`tags` / 清单其它字段）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConnectionMethod {
-    /// 捆绑第三方软件本体（把别人家的整包带进来）。
-    #[serde(rename = "bundled")]
-    Bundled,
-    /// P2P 打洞直连。
-    #[serde(rename = "p2p")]
-    P2p,
-    /// 中继转发。
-    #[serde(rename = "relay")]
-    Relay,
-    /// 内网映射 / 端口映射。
-    #[serde(rename = "port-mapping")]
-    PortMapping,
-}
-
-impl ConnectionMethod {
-    /// 全部取值，供筛选界面与校验使用。
-    pub const ALL: &'static [ConnectionMethod] = &[
-        ConnectionMethod::Bundled,
-        ConnectionMethod::P2p,
-        ConnectionMethod::Relay,
-        ConnectionMethod::PortMapping,
-    ];
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ConnectionMethod::Bundled => "bundled",
-            ConnectionMethod::P2p => "p2p",
-            ConnectionMethod::Relay => "relay",
-            ConnectionMethod::PortMapping => "port-mapping",
-        }
-    }
-
-    /// 从字符串解析（大小写不敏感，接受下划线写法）。
-    pub fn parse(input: &str) -> Option<Self> {
-        let normalized = input.trim().to_ascii_lowercase().replace('_', "-");
-        ConnectionMethod::ALL
-            .iter()
-            .copied()
-            .find(|m| m.as_str() == normalized)
-    }
-}
-
-/// 已知平台取值。未知值在**展示层**被丢弃并留痕，但不会让插件加载失败——
-/// 开发者写错一个平台名，不该让整个插件不可用。
-pub const KNOWN_PLATFORMS: &[&str] = &["windows", "linux", "macos"];
-
-/// 归一化平台取值：去空白、小写、去重，并丢掉不在 [`KNOWN_PLATFORMS`] 里的。
-pub fn normalize_platforms(raw: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in raw {
-        let value = item.trim().to_ascii_lowercase();
-        if value.is_empty() {
-            continue;
-        }
-        if !KNOWN_PLATFORMS.contains(&value.as_str()) {
-            eprintln!("[插件] 未知平台「{value}」已忽略（可选：windows/linux/macos）");
-            continue;
-        }
-        if !out.contains(&value) {
-            out.push(value);
-        }
-    }
-    out
-}
-
-/// 归一化工作方式：丢掉未知取值并留痕。
-///
-/// 与 [`normalize_platforms`] 同口径——写错的取值只影响这一项，不会让插件不可用。
-pub fn normalize_methods(raw: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for item in raw {
-        match ConnectionMethod::parse(item) {
-            Some(method) => {
-                let value = method.as_str().to_string();
-                if !out.contains(&value) {
-                    out.push(value);
-                }
-            }
-            None => eprintln!(
-                "[插件] 未知工作方式「{}」已忽略（可选：bundled/p2p/relay/port-mapping）",
-                item.trim()
-            ),
-        }
-    }
-    out
-}
-
-/// 归一化自由标签：去空白、去重、限长限量。
-///
-/// **不做白名单**（开发者可自定义，中文标签是允许的），只做防脏数据的清洗：
-/// 一个插件写 200 个标签会让筛选栏彻底不可用。
-pub fn normalize_tags(raw: &[String]) -> Vec<String> {
-    const MAX_TAGS: usize = 12;
-    const MAX_LEN: usize = 24;
-    let mut out: Vec<String> = Vec::new();
-    for item in raw {
-        let value = item.trim();
-        if value.is_empty() {
-            continue;
-        }
-        let value: String = value.chars().take(MAX_LEN).collect();
-        if !out.contains(&value) {
-            out.push(value);
-        }
-        if out.len() >= MAX_TAGS {
-            break;
-        }
-    }
-    out
 }
 
 impl PluginKind {
@@ -209,12 +97,34 @@ pub enum RuntimeKind {
     Builtin,
     /// 独立子进程，通过回环 WebSocket 与核心通信。
     Process,
+    /// Node 脚本，由 Node Host 的隔离 worker 拉起（`entry` 必须是插件目录内的
+    /// `.js` / `.cjs`；解释器路径由核心决定，见 [`crate::node_host`]）。
+    ///
+    /// 旧轨道（核心拉起 Bun）已在 B14 删除：`kind = node` 必须同时声明
+    /// `engine = "host"`，否则校验期直接拒绝。
+    Node,
+}
+
+impl RuntimeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuntimeKind::Builtin => "builtin",
+            RuntimeKind::Process => "process",
+            RuntimeKind::Node => "node",
+        }
+    }
 }
 
 /// 启动描述。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeSpec {
     pub kind: RuntimeKind,
+    /// Node 轨道走哪套执行引擎；非 Node 轨道忽略。
+    ///
+    /// `None` = **未声明**。刻意不设默认值：旧清单（`kind = node` 且没有这个字段）
+    /// 必须在校验期被拒绝，而不是静默落到某一套引擎上。
+    #[serde(default)]
+    pub engine: Option<RuntimeEngine>,
     /// 相对于插件目录的可执行文件路径（`Process` 必填）。
     #[serde(default)]
     pub entry: Option<String>,
@@ -229,10 +139,18 @@ pub struct RuntimeSpec {
     pub env: BTreeMap<String, String>,
 }
 
+impl RuntimeSpec {
+    /// 是否走 Node Host 轨道（`kind = node` + `engine = host`）。
+    pub fn is_host(&self) -> bool {
+        self.kind == RuntimeKind::Node && self.engine == Some(RuntimeEngine::Host)
+    }
+}
+
 impl Default for RuntimeSpec {
     fn default() -> Self {
         Self {
             kind: RuntimeKind::Builtin,
+            engine: None,
             entry: None,
             args: Vec::new(),
             workdir: None,
@@ -339,6 +257,9 @@ impl LimitsSpec {
 /// 插件清单。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
+    /// 清单结构版本。缺省 1（旧清单）；engine=host 必须为 2。
+    #[serde(default = "default_manifest_version", rename = "manifestVersion")]
+    pub manifest_version: u32,
     /// 唯一 ID，反向域名风格，如 `dev.mclink.terracotta`。
     pub id: String,
     /// 展示名。
@@ -376,6 +297,12 @@ pub struct PluginManifest {
     pub runtime: RuntimeSpec,
     #[serde(default)]
     pub limits: LimitsSpec,
+    /// Node Host 轨道的核心版本区间（如 `">=0.6.0 <0.7.0"`）。engine=host 必填。
+    #[serde(default, rename = "hostRange")]
+    pub host_range: Option<String>,
+    /// worker 沙箱声明；engine=host 时生效。
+    #[serde(default)]
+    pub sandbox: SandboxSpec,
     /// 优先级，数值越大越先被路由选中。
     #[serde(default)]
     pub priority: i32,
@@ -385,6 +312,10 @@ pub struct PluginManifest {
     /// 清单要求的协议版本。
     #[serde(default = "default_protocol_version")]
     pub protocol_version: u16,
+}
+
+fn default_manifest_version() -> u32 {
+    1
 }
 
 fn default_protocol_version() -> u16 {
@@ -411,6 +342,16 @@ impl PluginManifest {
 
     /// 规范化：填充默认值、去重。
     pub fn normalize(&mut self) {
+        if self.manifest_version == 0 {
+            self.manifest_version = 1;
+        }
+        if let Some(range) = self.host_range.as_mut() {
+            *range = range.trim().to_string();
+            if range.is_empty() {
+                self.host_range = None;
+            }
+        }
+        self.sandbox.normalize();
         if self.games.is_empty() {
             self.games.push("*".to_string());
         }
@@ -428,6 +369,12 @@ impl PluginManifest {
         if self.name.trim().is_empty() {
             return Err("清单缺少 name".to_string());
         }
+        if self.manifest_version > 2 {
+            return Err(format!(
+                "清单 manifestVersion={} 高于当前客户端支持的 2",
+                self.manifest_version
+            ));
+        }
         if self.version.trim().is_empty() || self.version.len() > 32 {
             return Err("清单 version 非法".to_string());
         }
@@ -438,6 +385,9 @@ impl PluginManifest {
                 crate::plugin::protocol::PROTOCOL_VERSION
             ));
         }
+        // Host 的入口/区间/沙箱规则先跑：`.ts` 这类输入应当得到"Host 只收 CJS"
+        // 的明确提示，而不是笼统的"node 入口扩展名不对"。
+        self.validate_engine()?;
         if self.runtime.kind == RuntimeKind::Process {
             let entry =
                 self.runtime.entry.as_deref().ok_or_else(|| {
@@ -445,6 +395,20 @@ impl PluginManifest {
                 })?;
             if !is_safe_relative_path(entry) {
                 return Err(format!("runtime.entry 必须是不越界的相对路径: {}", entry));
+            }
+        }
+        if self.runtime.kind == RuntimeKind::Node {
+            let entry = self.runtime.entry.as_deref().ok_or_else(|| {
+                "node 型插件必须在 runtime.entry 指定入口脚本（.js/.mjs/.cjs）".to_string()
+            })?;
+            if !is_safe_relative_path(entry) {
+                return Err(format!("runtime.entry 必须是不越界的相对路径: {}", entry));
+            }
+            if !is_node_script(entry) {
+                return Err(format!(
+                    "node 型插件的 runtime.entry 必须是 .js/.mjs/.cjs: {}",
+                    entry
+                ));
             }
         }
         if let Some(wd) = self.runtime.workdir.as_deref() {
@@ -459,6 +423,71 @@ impl PluginManifest {
             validate_plugin_id(target)?;
         }
         Ok(())
+    }
+
+    /// Host 引擎专属校验；非 host 轨道只做一件事——拒绝"Node 却没有引擎"。
+    fn validate_engine(&self) -> Result<(), String> {
+        let Some(engine) = self.runtime.engine else {
+            // 未声明引擎：`process` / `builtin` 正常，`node` 一律拒绝。
+            // 这条是 B14 的关键：旧清单（`kind: node` 且没有 engine）不能因为
+            // "有默认值"而静默落到某套引擎上。
+            if self.runtime.kind == RuntimeKind::Node {
+                return Err(
+                    "runtime.kind=node 必须声明 runtime.engine=\"host\"（旧 Bun 轨道已在 0.6.x \
+                     移除，见 docs/plugin-gateway-reload.md §10）"
+                        .to_string(),
+                );
+            }
+            return Ok(());
+        };
+        if self.runtime.kind != RuntimeKind::Node {
+            return Err(format!(
+                "runtime.engine=\"{}\" 只能用于 runtime.kind=node 的插件",
+                engine.as_str()
+            ));
+        }
+        if self.manifest_version < 2 {
+            return Err("engine=host 需要 manifestVersion=2".to_string());
+        }
+        let entry = self
+            .runtime
+            .entry
+            .as_deref()
+            .ok_or_else(|| "engine=host 必须指定 runtime.entry".to_string())?;
+        if !is_host_entry(entry) {
+            return Err(format!(
+                "engine=host v1 只支持 CJS 入口（.js/.cjs，不支持 .mjs）: {entry}"
+            ));
+        }
+        let range = self
+            .host_range
+            .as_deref()
+            .ok_or_else(|| "engine=host 必须声明 hostRange（如 \">=0.6.0 <0.7.0\"）".to_string())?;
+        crate::plugin::version_range::satisfies("0.0.0", range)
+            .map_err(|e| format!("hostRange 非法: {e}"))?;
+        self.sandbox.validate()?;
+        if self.limits.max_frame_bytes > crate::plugin::protocol::MAX_FRAME_BYTES {
+            return Err(format!(
+                "engine=host 的帧上限不能超过 {} 字节（当前 {}）",
+                crate::plugin::protocol::MAX_FRAME_BYTES,
+                self.limits.max_frame_bytes
+            ));
+        }
+        Ok(())
+    }
+
+    /// 该插件的 `hostRange` 是否允许指定的核心版本。
+    ///
+    /// 返回 `Err` 表示清单写坏了（语法错误），`Ok(false)` 表示正常的版本不兼容。
+    pub fn host_compatible(&self, app_version: &str) -> Result<bool, String> {
+        if !self.runtime.is_host() {
+            return Ok(true);
+        }
+        let range = self
+            .host_range
+            .as_deref()
+            .ok_or_else(|| "engine=host 插件缺少 hostRange".to_string())?;
+        crate::plugin::version_range::satisfies(app_version, range)
     }
 
     /// 该插件是否覆盖指定游戏。
@@ -482,262 +511,5 @@ impl PluginManifest {
     }
 }
 
-/// 校验插件 ID：小写字母、数字、点、短横线、下划线；至少两段。
-pub fn validate_plugin_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.len() > 96 {
-        return Err("插件 ID 长度非法".to_string());
-    }
-    if !id.contains('.') {
-        return Err(format!("插件 ID 必须是反向域名风格（至少两段）: {}", id));
-    }
-    let ok = id
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
-    if !ok {
-        return Err(format!("插件 ID 含非法字符: {}", id));
-    }
-    if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
-        return Err(format!("插件 ID 点号位置非法: {}", id));
-    }
-    Ok(())
-}
-
-/// 判断是否为不越界的相对路径。
-///
-/// 拒绝绝对路径、盘符前缀、`..` 以及路径分隔符混合等一切可能逃逸插件目录的写法。
-///
-/// # 为什么显式识别盘符而不是只靠 `is_absolute()`
-///
-/// `is_absolute()` 跟随**编译平台**：Linux 上 `Path::new("C:/evil.exe")` 不是绝对路径，
-/// `C:` 只是个普通文件名组件，于是会**通过**校验。同一份清单在 Windows 与 Linux
-/// 构建下被解释成不同结果 —— 审计记录过的"平台相关行为漂移"。
-/// 这里改为按字符串直接拒绝，判定在所有平台一致。
-pub fn is_safe_relative_path(p: &str) -> bool {
-    let p = p.trim();
-    if p.is_empty() {
-        return false;
-    }
-
-    // Windows 盘符：`C:` / `C:/` / `C:\`
-    let bytes = p.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return false;
-    }
-    // UNC：`\\server\share` 或 `//server/share`
-    if p.starts_with(r"\\") || p.starts_with("//") {
-        return false;
-    }
-    // 反斜杠一律拒绝（合法相对路径只用 `/`）
-    if p.contains('\\') {
-        return false;
-    }
-
-    let path = Path::new(p);
-    if path.is_absolute() {
-        return false;
-    }
-    for comp in path.components() {
-        match comp {
-            Component::Normal(_) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::plugin::permission::TrustLevel;
-
-    fn sample() -> serde_json::Value {
-        serde_json::json!({
-            "id": "dev.example.adapter",
-            "name": "示例适配器",
-            "version": "1.0.0",
-            "kind": "adapter",
-            "permissions": ["net_listen_local", "net_udp"],
-            "runtime": { "kind": "process", "entry": "bin/adapter.exe" }
-        })
-    }
-
-    fn parse(
-        mut value: serde_json::Value,
-        patch: impl FnOnce(&mut serde_json::Value),
-    ) -> Result<PluginManifest, String> {
-        patch(&mut value);
-        PluginManifest::parse(&value.to_string())
-    }
-
-    #[test]
-    fn parses_minimal_manifest() {
-        let m = PluginManifest::parse(&sample().to_string()).unwrap();
-        assert_eq!(m.kind, PluginKind::Adapter);
-        assert_eq!(m.games, vec!["*"]);
-    }
-
-    /// 回归保护：清单里写什么都不能影响信任。
-    ///
-    /// 早期版本让清单自带 `signature` 字段并据此提权，那是"自述即可信"。现在
-    /// 该字段已从结构体移除，serde 会静默忽略它——本用例锁死这个行为：即使插件
-    /// 声明了 `permissions` 里的高权限、又伪造了签名字段，也只能拿到 `Unsigned`
-    /// 的权限上限。
-    #[test]
-    fn manifest_cannot_self_declare_trust() {
-        let m = parse(sample(), |v| {
-            v["permissions"] = serde_json::json!(["net_listen_public", "proc_spawn_game"]);
-            v["signature"] = serde_json::json!({
-                "algorithm": "ed25519",
-                "public_key": "deadbeef",
-                "signature": "cafebabe"
-            });
-        })
-        .expect("未知字段应被静默忽略，而不是解析失败");
-
-        let set = crate::plugin::permission::PermissionSet::resolve(
-            &m.permissions,
-            TrustLevel::Unsigned,
-            None,
-        );
-        assert!(!set.contains(crate::plugin::permission::Permission::ProcSpawnGame));
-        assert!(!set.contains(crate::plugin::permission::Permission::NetListenPublic));
-    }
-
-    #[test]
-    fn rejects_non_dotted_id() {
-        assert!(parse(sample(), |v| v["id"] = "adapter".into()).is_err());
-    }
-
-    /// 越界入口必须被拒，且**判定与编译平台无关**。
-    ///
-    /// `C:/evil.exe` 曾经只在 Windows 被拒（Linux 下 `is_absolute()` 为 false、
-    /// `C:` 是普通组件），导致同一份清单在两个平台校验结果不同。
-    #[test]
-    fn rejects_escaping_entry() {
-        for bad in [
-            "../../evil.exe",
-            "/etc/passwd",
-            // Windows 盘符（正/反斜杠两种写法）
-            "C:/evil.exe",
-            r"C:\evil.exe",
-            "d:evil.exe",
-            // UNC 与反斜杠逃逸
-            r"\\server\share\evil.exe",
-            r"..\..\evil.exe",
-            // 空 / 仅空白
-            "",
-            "   ",
-        ] {
-            assert!(
-                parse(sample(), |v| v["runtime"]["entry"] = bad.into()).is_err(),
-                "入口 {bad:?} 应被拒绝"
-            );
-        }
-    }
-
-    #[test]
-    fn process_runtime_requires_entry() {
-        assert!(parse(sample(), |v| v["runtime"]["entry"] =
-            serde_json::Value::Null)
-        .is_err());
-    }
-
-    #[test]
-    fn covers_game_matches_wildcard_and_id() {
-        let m = PluginManifest::parse(&sample().to_string()).unwrap();
-        assert!(m.covers_game("minecraft-java"));
-
-        let m = parse(sample(), |v| {
-            v["kind"] = "detector".into();
-            v["games"] = serde_json::json!(["terraria"]);
-        })
-        .unwrap();
-        assert!(m.covers_game("Terraria"));
-        assert!(!m.covers_game("minecraft-java"));
-    }
-
-    #[test]
-    fn rejects_unknown_protocol_version() {
-        assert!(parse(sample(), |v| v["protocol_version"] = 99.into()).is_err());
-    }
-
-    #[test]
-    fn rejects_absurd_frame_limit() {
-        assert!(parse(sample(), |v| v["limits"]["max_frame_bytes"] = 0.into()).is_err());
-    }
-
-    /// 平台：未知取值丢弃、大小写归一、去重，但**不影响插件加载**。
-    #[test]
-    fn platform_normalization_drops_unknown_values() {
-        let out = normalize_platforms(&[
-            "Windows".to_string(),
-            " windows ".to_string(),
-            "linux".to_string(),
-            "solaris".to_string(),
-            String::new(),
-        ]);
-        assert_eq!(out, vec!["windows".to_string(), "linux".to_string()]);
-    }
-
-    /// 标签是开发者自定义的：不设白名单（中文允许），但要去重、截长、限量。
-    #[test]
-    fn tag_normalization_is_lenient_but_bounded() {
-        let out = normalize_tags(&["免登录".to_string(), "免登录".to_string(), "x".repeat(200)]);
-        assert_eq!(out.len(), 2, "重复标签必须合并: {out:?}");
-        assert_eq!(out[0], "免登录");
-        assert_eq!(out[1].chars().count(), 24, "超长标签必须截断");
-
-        let many: Vec<String> = (0..50).map(|i| format!("tag-{i}")).collect();
-        assert_eq!(normalize_tags(&many).len(), 12, "标签数量必须封顶");
-    }
-
-    /// 工作方式的字符串表示必须稳定（筛选界面直接依赖），解析要宽容。
-    #[test]
-    fn connection_method_parsing_is_tolerant_and_stable() {
-        assert_eq!(ConnectionMethod::P2p.as_str(), "p2p");
-        assert_eq!(ConnectionMethod::PortMapping.as_str(), "port-mapping");
-        assert_eq!(
-            ConnectionMethod::parse(" P2P "),
-            Some(ConnectionMethod::P2p)
-        );
-        assert_eq!(
-            ConnectionMethod::parse("port_mapping"),
-            Some(ConnectionMethod::PortMapping)
-        );
-        assert_eq!(ConnectionMethod::parse("telepathy"), None);
-        assert_eq!(ConnectionMethod::ALL.len(), 4);
-    }
-
-    /// 写错的工作方式只应被丢掉，不能让插件加载失败（与平台同口径）。
-    #[test]
-    fn unknown_method_is_dropped_not_fatal() {
-        let m = parse(sample(), |v| {
-            v["methods"] = serde_json::json!(["p2p", "telepathy", "relay"]);
-        })
-        .expect("未知工作方式不应导致解析失败");
-        assert_eq!(
-            normalize_methods(&m.methods),
-            vec!["p2p".to_string(), "relay".to_string()]
-        );
-    }
-
-    /// 声明了三个新维度的清单要能完整解析出来。
-    #[test]
-    fn parses_platforms_methods_and_tags() {
-        let m = parse(sample(), |v| {
-            v["platforms"] = serde_json::json!(["windows", "linux"]);
-            v["methods"] = serde_json::json!(["p2p", "relay"]);
-            v["tags"] = serde_json::json!(["低延迟"]);
-        })
-        .unwrap();
-        assert_eq!(
-            normalize_platforms(&m.platforms),
-            vec!["windows".to_string(), "linux".to_string()]
-        );
-        assert_eq!(
-            normalize_methods(&m.methods),
-            vec!["p2p".to_string(), "relay".to_string()]
-        );
-        assert_eq!(normalize_tags(&m.tags), vec!["低延迟".to_string()]);
-    }
-}
+#[path = "manifest_tests.rs"]
+mod tests;

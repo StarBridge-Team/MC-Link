@@ -7,6 +7,7 @@
 //!   本质上在跟外部进程/文件系统打交道（例如内置适配器要拉起 EasyTier 进程、
 //!   轮询它的对端列表），调度方在 `spawn_blocking` 里调用，避免阻塞异步运行时。
 //! - [`Provider::Remote`]：第三方插件，通过 [`SessionHandle`] 走加密 WebSocket。
+//! - [`Provider::Host`]：`engine=host` 的 Node 插件，经 Node Host 的 worker 调用。
 
 use serde_json::Value;
 use std::sync::Arc;
@@ -34,6 +35,43 @@ pub trait BuiltinCapability: Send + Sync {
 pub enum Provider {
     Builtin(Arc<dyn BuiltinCapability>),
     Remote(Arc<SessionHandle>),
+    Host(Arc<HostProvider>),
+}
+
+/// `engine=host` 插件的提供者：把调用转给 Node Host。
+///
+/// 权限判定仍然在核心：`HostProvider` 持有的 `PermissionSet` 是注册表算出的
+/// 生效权限，而不是 Host 自述。
+pub struct HostProvider {
+    pub plugin_id: String,
+    pub kind: PluginKind,
+    pub permissions: PermissionSet,
+    pub host: Arc<crate::node_host::NodeHost>,
+}
+
+impl HostProvider {
+    pub fn new(
+        plugin_id: String,
+        kind: PluginKind,
+        permissions: PermissionSet,
+        host: Arc<crate::node_host::NodeHost>,
+    ) -> Self {
+        Self {
+            plugin_id,
+            kind,
+            permissions,
+            host,
+        }
+    }
+
+    pub async fn invoke(&self, method: &str, params: Value) -> Result<Value, ErrorInfo> {
+        // `peer.call` 不是能力方法：权限是 `peer_message`，处理器也在 worker 的
+        // peer 表里，而不是能力方法表。
+        if method == crate::plugin::peer::PEER_CALL {
+            return self.host.invoke_peer(&self.plugin_id, params).await;
+        }
+        self.host.invoke(&self.plugin_id, method, params).await
+    }
 }
 
 /// 克隆是廉价的（两份 `Arc`），调度时可以放心地把提供者复制出去用。
@@ -42,6 +80,7 @@ impl Clone for Provider {
         match self {
             Provider::Builtin(b) => Provider::Builtin(b.clone()),
             Provider::Remote(s) => Provider::Remote(s.clone()),
+            Provider::Host(h) => Provider::Host(h.clone()),
         }
     }
 }
@@ -51,6 +90,7 @@ impl Provider {
         match self {
             Provider::Builtin(b) => b.plugin_id(),
             Provider::Remote(s) => &s.plugin_id,
+            Provider::Host(h) => &h.plugin_id,
         }
     }
 
@@ -58,6 +98,7 @@ impl Provider {
         match self {
             Provider::Builtin(b) => b.kind(),
             Provider::Remote(_) => PluginKind::Adapter,
+            Provider::Host(h) => h.kind,
         }
     }
 
@@ -66,6 +107,7 @@ impl Provider {
         match self {
             Provider::Builtin(_) => true,
             Provider::Remote(s) => !s.is_closed(),
+            Provider::Host(h) => h.host.is_plugin_active(&h.plugin_id),
         }
     }
 
@@ -82,6 +124,7 @@ impl Provider {
                     })?
             }
             Provider::Remote(session) => session.call(method, params).await,
+            Provider::Host(host) => host.invoke(method, params).await,
         }
     }
 
@@ -101,6 +144,10 @@ impl Provider {
                 self.invoke(method, params).await
             }
             Provider::Remote(session) => session.call_checked(required, method, params).await,
+            Provider::Host(host) => {
+                host.permissions.require(required)?;
+                host.invoke(method, params).await
+            }
         }
     }
 
@@ -109,6 +156,7 @@ impl Provider {
         match self {
             Provider::Builtin(_) => {}
             Provider::Remote(session) => session.close(reason),
+            Provider::Host(host) => host.host.stop_plugin_now(&host.plugin_id, reason),
         }
     }
 }

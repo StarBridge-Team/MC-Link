@@ -5,6 +5,7 @@ import PersonalizationSection from "../../views/settings/PersonalizationSection.
 import HmclSection from "../../views/settings/HmclSection.vue";
 import HomepageSection from "../../views/settings/HomepageSection.vue";
 import GeneralSection from "../../views/settings/GeneralSection.vue";
+import AccountSection from "../../views/settings/AccountSection.vue";
 import NetworkSection from "../../views/settings/NetworkSection.vue";
 import PluginTuningSection from "../../views/settings/PluginSection.vue";
 import UpdateSection from "../../views/settings/UpdateSection.vue";
@@ -121,6 +122,27 @@ export const NATIVE_ENTRIES: SettingEntry[] = [
     group: "常规",
     priority: 100,
     keywords: ["通用", "玩家名", "昵称", "离线", "UUID", "账号", "语言", "地区", "更多设置"],
+  },
+  {
+    id: "account",
+    label: "账号",
+    icon: "person",
+    kind: "native",
+    component: AccountSection,
+    group: "常规",
+    priority: 100,
+    keywords: [
+      "账号",
+      "账户",
+      "登录",
+      "登陆",
+      "在线账号",
+      "棱镜",
+      "Prism",
+      "授权",
+      "退出登录",
+      "令牌",
+    ],
   },
   {
     id: "network",

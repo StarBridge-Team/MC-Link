@@ -1,93 +1,44 @@
 use serde::Serialize;
+
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
-/// 安装形态。
+pub use crate::portable::{exe_path, InstallMode};
+
+/// 安装形态判定与数据根解析。
 ///
-/// 它决定两件互相关联的事：**用户数据放在哪里**，以及**更新时怎么落地**
-/// （便携版直接替换 exe；安装版必须交给安装器，因为文件受注册表/系统目录管理）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum InstallMode {
-    /// 便携版：可执行文件所在目录即数据目录。
-    Portable,
-    /// 安装版：数据目录在系统 app_data_dir。
-    Installed,
+/// 实际判定在 [`crate::portable`]：那里集中了 `portable.flag` 的 magic/符号链接校验、
+/// 旧标记兼容与目录布局。本文件保留既有公开函数作为薄门面，避免一次性改完全部调用方。
+///
+/// # 各平台的便携语义
+///
+/// - **Windows**：exe 同目录存在合法的 `portable.flag`（内容 `MCLINK-PORTABLE-V1`）
+///   或旧标记（`data/`、`portable.txt`、`portable`）即为便携版。
+/// - **Linux / macOS**：**刻意不提供便携模式**。Tauri 使用系统 WebView，裸二进制
+///   依赖 `webkit2gtk` / GTK / WebKit 子进程，无法做到"拷走就能跑"；因此标记一律
+///   忽略，数据走系统 app_data_dir。详见 `portable::marker::inspect`。
+fn app_data_dir(app: &tauri::App) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| {
+        format!(
+            "无法确定应用数据目录：{}。\
+             请确认系统用户目录可用（例如 Linux 上的 HOME / XDG_DATA_HOME 未设置或不可写）",
+            e
+        )
+    })
 }
 
-impl InstallMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            InstallMode::Portable => "portable",
-            InstallMode::Installed => "installed",
-        }
-    }
-}
-
-/// 当前可执行文件的绝对路径。
+/// 当前运行形态。
 ///
-/// 更新落地需要它：便携版要替换这个文件，安装版要据此在安装结束后重新拉起应用。
-pub fn exe_path() -> Option<PathBuf> {
-    std::env::current_exe().ok()
-}
-
-fn exe_dir() -> Option<PathBuf> {
-    exe_path().and_then(|p| p.parent().map(Path::to_path_buf))
-}
-
-/// 判断某个平台的便携标记是否成立。
-///
-/// # 各平台的处理方式与理由
-///
-/// - **Windows**：exe 同目录存在 `data/`、`portable.txt` 或 `portable` 之一即为便携版。
-///   用户把安装版目录里放一个 `portable.txt` 即可转成便携形态，反之亦然。
-///
-/// - **Linux / macOS**：**刻意不提供便携模式**。这不是"还没做"，而是当前形态下做不到：
-///
-///   Tauri 在 Linux/macOS 上使用**系统 WebView**，产物是动态链接的。裸二进制
-///   （`tauri build --no-bundle`，即"没有后缀的可执行文件"）运行时需要目标机已装
-///   `webkit2gtk-4.1` + `gtk3` + `libsoup-3.0` + `librsvg2`，以及 WebKit 自己的
-///   子进程（`WebKitWebProcess`/`WebKitNetworkProcess`）—— 这些来自系统包，
-///   **无法随程序一起"独立"提供**。此外 glibc 下限由构建机决定，比构建机老的发行版
-///   会直接报 `GLIBC_x.xx not found`。
-///
-///   因此"exe 同目录即全部"这个便携语义在 Linux 上不成立：把数据目录放到二进制旁边，
-///   程序照样依赖系统库，并不能做到"拷走就能跑"。真正自带运行时的只有 Flatpak/Snap，
-///   而那是系统级安装的沙箱形态，与便携版不是一回事（需要另一套 manifest 与工具链）。
-///
-///   macOS 更彻底：`/Applications` 对普通用户不可写，且会有 App Translocation
-///   从只读随机路径运行；`.app` 的数据目录语义由 Gatekeeper 与签名共同决定。
-///
-///   **将来若要支持**（例如 AppImage 同目录），只需在这里加一个分支返回 `true`，
-///   其余代码（`resolve_data_dir` / 更新落地 / 深链登记）都会顺着走。
-fn portable_marker_present(exe_dir: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        exe_dir.join("data").is_dir()
-            || exe_dir.join("portable.txt").is_file()
-            || exe_dir.join("portable").is_file()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = exe_dir;
-        false
-    }
-}
-
-/// 当前运行形态。非 Windows 一律视为安装版（理由见 [`portable_marker_present`]）。
+/// 标记不可信时返回 `Installed` 是**容错语义**；启动路径必须用
+/// [`resolve_data_dir`]，它会把坏标记变成可读的启动失败。
 pub fn install_mode() -> InstallMode {
-    if let Some(dir) = exe_dir() {
-        if portable_marker_present(&dir) {
-            return InstallMode::Portable;
-        }
-    }
-    InstallMode::Installed
+    crate::portable::install_mode()
 }
 
 /// 解析应用数据目录绝对路径。
 ///
-/// - Windows 便携模式：可执行文件同目录
-/// - Windows 安装模式 / Linux / macOS：Tauri app_data_dir
+/// - Windows 便携模式：可执行文件同目录；
+/// - Windows 安装模式 / Linux / macOS：Tauri app_data_dir。
 ///
 /// # 解析不出来就**失败**，不静默换个目录
 ///
@@ -102,45 +53,44 @@ pub fn install_mode() -> InstallMode {
 /// （见 `lib.rs` 的单实例初始化），但数据隔离的真正防线在这里：一旦判定为便携版，
 /// 就必须拿到 exe 所在目录，**拿不到就直接报错**，绝不能掉进下面的 `app_data_dir`
 /// 分支。否则两份便携版（或便携版 + 安装版）会共享同一份设置与密钥，数据就串了。
+///
+/// # 标记不可信时也不猜
+///
+/// `portable.flag` 是符号链接/内容非法时，宁可启动失败并让用户修正标记，也不猜一个
+/// 数据根继续跑——那会把用户数据写到非预期位置，而且是静默的。
 pub fn resolve_data_dir(app: &tauri::App) -> Result<PathBuf, String> {
-    if install_mode() == InstallMode::Portable {
-        return exe_dir().ok_or_else(|| {
-            "便携版无法确定自身可执行文件所在目录，数据无处安放（进程可能被非常规方式启动）".to_string()
-        });
-    }
-
-    app.path().app_data_dir().map_err(|e| {
-        format!(
-            "无法确定应用数据目录：{}。\
-             请确认系统用户目录可用（例如 Linux 上的 HOME / XDG_DATA_HOME 未设置或不可写）",
-            e
-        )
-    })
+    crate::portable::resolve_data_root(|| app_data_dir(app))
 }
 
 pub fn setting_dir(data_dir: &Path) -> Result<PathBuf, String> {
-    let dir = data_dir.join("Setting");
+    let dir = crate::portable::RootLayout::new(data_dir).settings_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建设置目录失败: {}", e))?;
     Ok(dir)
 }
 
 pub fn assets_dir(data_dir: &Path) -> Result<PathBuf, String> {
-    let dir = data_dir.join("Assets");
+    let dir = crate::portable::RootLayout::new(data_dir).assets_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 Assets 目录失败: {}", e))?;
     Ok(dir)
 }
 
 pub fn background_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("Background")
+    crate::portable::RootLayout::new(data_dir).background_dir()
 }
 
 /// 旧版兼容：可执行文件同目录的 Background
 pub fn old_background_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
+    exe_path()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .map(|p| p.join("Background"))
 }
+
+// `InstallMode` 需要 Serialize；枚举已移动到 `portable` 并保留同一 serde 表示。
+// 这里用一个编译期断言防止将来误删 derive（它被 `update` 的 IPC 载荷使用）。
+const _: fn() = || {
+    fn assert_serialize<T: Serialize>() {}
+    assert_serialize::<InstallMode>();
+};
 
 #[cfg(test)]
 mod tests {
@@ -148,66 +98,40 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "mclink-datadir-{}-{}",
+            "mclink-datadir-{}-{}-{}",
             tag,
-            crate::plugin::crypto::random_hex(5)
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    /// 标记缺失时一律不是便携版（所有平台都成立）。
     #[test]
-    fn empty_dir_is_not_portable() {
-        let dir = temp_dir("empty-marker");
-        assert!(!portable_marker_present(&dir));
+    fn setting_dir_creates_directory() {
+        let dir = temp_dir("setting");
+        let setting = setting_dir(&dir).unwrap();
+        assert!(setting.is_dir());
+        assert_eq!(setting, dir.join("Setting"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **非 Windows 必须恒为 false**，哪怕三种标记全都放了。
-    ///
-    /// 这是刻意行为：Linux/macOS 不支持便携形态（裸二进制依赖系统 WebKitGTK 与
-    /// WebKit 子进程，无法"拷走就能跑"），标记文件不该改变数据目录位置。
-    ///
-    /// 注意这个用例**只在非 Windows 有意义**——Windows 上这些标记本来就是"是便携"。
-    #[cfg(not(windows))]
     #[test]
-    fn portable_marker_is_always_false_off_windows() {
-        let dir = temp_dir("marker-off-windows");
-        std::fs::write(dir.join("portable.txt"), b"").unwrap();
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        std::fs::write(dir.join("portable"), b"").unwrap();
-
-        assert!(
-            !portable_marker_present(&dir),
-            "非 Windows 平台不得因标记文件而判定为便携版"
-        );
+    fn assets_dir_creates_directory() {
+        let dir = temp_dir("assets");
+        let assets = assets_dir(&dir).unwrap();
+        assert!(assets.is_dir());
+        assert_eq!(assets, dir.join("Assets"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Windows：三种标记任一存在即判定便携。
-    #[cfg(windows)]
     #[test]
-    fn windows_recognises_all_three_markers() {
-        for marker in ["portable.txt", "portable"] {
-            let dir = temp_dir(marker);
-            std::fs::write(dir.join(marker), b"").unwrap();
-            assert!(portable_marker_present(&dir), "{marker} 应判定为便携版");
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-
-        let dir = temp_dir("data-dir-marker");
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        assert!(portable_marker_present(&dir), "data/ 目录应判定为便携版");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn data_dir_marker_and_plain_marker_are_equivalent() {
-        let dir = temp_dir("data-marker");
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        assert!(portable_marker_present(&dir));
+    fn background_dir_is_under_data_root() {
+        let dir = temp_dir("background");
+        assert_eq!(background_dir(&dir), dir.join("Background"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

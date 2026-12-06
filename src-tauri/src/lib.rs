@@ -1,11 +1,20 @@
+// 平台矩阵里没有 macOS（见 `docs/plugin-gateway-reload.md` §4）：这里的材质、
+// 窗口圆角、更新落地与托盘形状都按 Windows/Linux 实现。与其让 macOS 构建"能编过
+// 但处处退化"，不如在编译期就拒绝——历史上 macOS 分支从未被验证过，留着只会腐烂。
+#[cfg(target_os = "macos")]
+compile_error!("MC Link 不支持 macOS（平台矩阵见 docs/plugin-gateway-reload.md §4）");
+
 mod bridge;
+mod bootstrap;
 mod build_channel;
 mod commands;
 mod core;
 mod domain;
 mod engine;
 mod hmcl;
+mod logging;
 mod persist;
+mod portable;
 mod tuning;
 mod state;
 mod utils;
@@ -23,38 +32,11 @@ mod downloader;
 mod effect;
 mod legal;
 mod m3;
+pub mod seed_probe;
 
-/// 取色能力的只读探针，仅供 `examples/` 与调试使用。
-///
-/// # 为什么要有这个出口
-///
-/// 取色会对**用户真实的壁纸**解码（实测有 3840×2160 的 JPEG），而单元测试只能用手写的
-/// 小规模 PNG。两者的栈占用完全不同 —— 曾经出现"测试全过、真机上主线程爆栈"的情况，
-/// 因为测试线程的栈比主线程大。
-/// 留一个能直接喂真实文件的入口，才复现得了这类与输入规模相关的问题。
-pub mod seed_probe {
-    /// 从本地图片提取 M3 种子色（`#rrggbb`）。
-    pub fn extract_seed_from_file(path: &std::path::Path) -> Result<String, String> {
-        crate::m3::extract::extract_seed_from_file(path)
-    }
-
-    /// 只做"解码 + 缩放"，不做取色。
-    ///
-    /// 用于把问题定位到具体某一步：如果它不崩而 `extract_seed_from_file` 崩，
-    /// 那问题就在量化/打分，而不在解码或缩放。
-    pub fn decode_and_resize_only(path: &std::path::Path) -> Result<String, String> {
-        crate::m3::extract::decode_and_resize_only(path)
-    }
-
-    /// **在当前线程**直接取色（不切大栈线程）。
-    ///
-    /// 专门用于测量"需要多大栈"：调用方自己控制线程与 `stack_size`。
-    /// 生产代码不应走这个入口。
-    pub fn extract_seed_from_file_inline(path: &std::path::Path) -> Result<String, String> {
-        crate::m3::extract::extract_seed_from_file_inline(path)
-    }
-}
 mod mgr;
+mod node_host;
+mod platform_gate;
 mod plugin;
 mod runtime;
 mod setting_meta;
@@ -127,6 +109,13 @@ async fn run_open_actions(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 平台闸门必须是**第一个**动作：低于最低系统版本时连主窗口都不该出现
+    // （那样用户看到的是一片空白界面，而不是"你的系统太旧"）。
+    // 判定口径与安装器里的 NSIS 检查一致，见 `platform_gate`。
+    if let Some(reason) = platform_gate::support_error() {
+        platform_gate::reject(&reason);
+    }
+
     let context = tauri::generate_context!();
 
     // 官方更新插件只有在配置了签名公钥时才有意义：它的签名校验不可关闭，
@@ -138,6 +127,7 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         // 单实例 + 深链热路径。
         //
@@ -170,9 +160,7 @@ pub fn run() {
             // 那是进程工作目录 —— 设置、插件密钥、会话令牌全落到那里，
             // 换个启动方式数据就"不见了"。环境坏了就让用户看到明确报错。
             let data_dir = resolve_data_dir(app)?;
-            std::fs::create_dir_all(&data_dir)
-                .map_err(|e| format!("创建数据目录 {} 失败: {}", data_dir.display(), e))?;
-
+            let _layout = crate::bootstrap::init_runtime(&data_dir)?;
             // 把实际数据目录加入 asset 协议白名单。
             //
             // `tauri.conf.json` 里只写了 `$APPDATA/**`，而**便携版的数据目录是 exe
@@ -231,6 +219,9 @@ pub fn run() {
 
             // 离线账号：`Setting/account.yml` 的唯一读写方。
             app.manage(domain::account::AccountService::new(data_dir.clone()));
+
+            // 在线账号（棱镜 Prism）：`account-auth.yml` 的唯一读写方，与离线身份互不影响。
+            app.manage(domain::account::AuthService::new(data_dir.clone()));
 
             // 代理池：启动时刷新一次（命中当天缓存则不发请求）。
             // 失败不影响启动——没有远端列表时内置 3 个源照常可用。
@@ -411,6 +402,7 @@ pub fn run() {
             get_tauri_version,
             account_get,
             account_register,
+            account_session_get, account_login, account_login_cancel, account_logout,
             get_setting,
             save_setting,
             get_personalization,
@@ -453,6 +445,15 @@ pub fn run() {
             plugin_set_grants,
             plugin_set_blocked,
             plugin_reload,
+            plugin_node_runtime_status,
+            plugin_node_runtime_install,
+            plugin_node_host_status,
+            plugin_node_host_restart,
+            plugin_install_file,
+            plugin_uninstall,
+            widget_mount,
+            widget_action,
+            widget_unmount,
             market_list,
             market_install,
             hmcl_list_themes,

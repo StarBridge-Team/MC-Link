@@ -171,8 +171,12 @@ const UNLISTED_ALLOWED: &[&str] = &["secret.key", INTEGRITY_FILE, INTEGRITY_SIG_
 ///
 /// 目录内没有 `integrity.txt` → [`Verdict::NotConfigured`]：视为"未验签"，
 /// 插件仍可被用户**显式启用**，但只拿最小权限。这样既能对已有安装 fail-closed，
-/// 又不会因为本次收紧就让它们直接消失；待安装器落地后，可在安装入口把
-/// "缺签名"进一步升级为拒绝安装。
+/// 又不会因为本次收紧就让它们直接消失。
+///
+/// **有清单但没有签名** 同样返回 [`Verdict::NotConfigured`]：两者安全等价
+/// （都无法证明完整性），而 `pnpm pack:plugin --no-sign` 产出的调试包正是这个形态。
+/// 拒绝它并不会更安全——攻击者删掉清单就能得到同样的未签名状态——只会让作者
+/// 在本地装不上自己刚打的包。安装器仍有独立的"未签名需二次确认"闸门。
 pub fn verify_directory(dir: &Path) -> Verdict {
     verify_directory_with(PUBLISHER_PUBKEY, dir)
 }
@@ -188,8 +192,13 @@ fn verify_directory_with(pubkey_b64: &str, dir: &Path) -> Verdict {
     };
     let signature = std::fs::read_to_string(dir.join(INTEGRITY_SIG_FILE)).ok();
 
-    // 清单在但签名不在，属于"半截状态"，按拒绝处理（正常包不会长这样）
-    match verify_with(pubkey_b64, list_text.as_bytes(), signature.as_deref()) {
+    // 清单在、签名不在：按未签名处理（见函数文档）。注意不能跳过"清单之外的文件"
+    // 检查后还判 Verified——只有签名有效且逐条核对通过才可能到 Verified。
+    let Some(signature) = signature.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Verdict::NotConfigured;
+    };
+
+    match verify_with(pubkey_b64, list_text.as_bytes(), Some(signature)) {
         Verdict::Verified => {}
         other => return other,
     }
@@ -542,8 +551,9 @@ mod tests {
     }
 
     #[test]
-    fn list_without_signature_is_invalid() {
-        // 半截状态（有清单没签名）按拒绝处理
+    fn list_without_signature_is_unsigned_not_invalid() {
+        // 有清单没签名（`pnpm pack:plugin --no-sign` 的产物）与"没清单"安全等价：
+        // 都只能按未签名安装；不能授予 Verified，也不该把调试包挡在安装入口外。
         let dir = temp_dir("nosig");
         write_file(&dir, "plugin.json", b"{}");
         write_file(
@@ -552,7 +562,9 @@ mod tests {
             format!("{}\n", entry(&dir, "plugin.json")).as_bytes(),
         );
         let verdict = verify_directory_with(VECTOR_PUBKEY, &dir);
-        assert!(matches!(verdict, Verdict::Invalid(_)), "实际 {:?}", verdict);
+        assert_eq!(verdict, Verdict::NotConfigured);
+        assert!(!verdict.grants_verified());
+        assert!(verdict.acceptable());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

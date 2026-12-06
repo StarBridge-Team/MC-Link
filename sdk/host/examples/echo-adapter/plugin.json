@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 2,
+  "id": "dev.mclink.example.host-echo",
+  "name": "Host Echo 示例",
+  "version": "1.0.0",
+  "kind": "adapter",
+  "games": ["*"],
+  "author": "MC Link",
+  "description": "engine=host 的最小适配器：验证方法分发、沙箱拒绝与 peer 调用",
+  "hostRange": ">=0.5.0 <0.7.0",
+  "permissions": ["net_listen_local", "net_connect_any", "peer_message"],
+  "runtime": {
+    "kind": "node",
+    "engine": "host",
+    "entry": "main.cjs"
+  },
+  "sandbox": {
+    "fsRoots": ["pluginData", "pluginDir"],
+    "network": "declared",
+    "allowChildProcess": false
+  },
+  "limits": {
+    "max_rpc_per_sec": 32,
+    "rpc_timeout_ms": 30000
+  }
+}

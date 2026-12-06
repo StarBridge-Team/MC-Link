@@ -6,9 +6,10 @@
 > 1. 联机核心已从"自建中继转发"迁移为基于**折跃门协议（WGP）**的 P2P 直连。
 >    旧中继实现（`mc-link-relay/`、`mc-link-chat/`）已停止维护并移出主分支，
 >    源码保留在 `archive/legacy-relay` 分支与 `legacy-relay-stack-v0.4.0` tag。
-> 2. 认证实现已整体移除（客户端登录 / Token 校验 / 桌面登录轮询，以及 `central-server/`）。
->    现阶段客户端不含登录功能；后续鉴权将由 **OpenXigoID** 与 **Prism Auth** 承担。
->    相关源码保留在 `legacy-auth-central-v0.4.0` tag。
+> 2. 认证已迁出本仓库：v0.4.0 的 `central-server/` 与客户端 Token 登录一并移除，
+>    源码保留在 `legacy-auth-central-v0.4.0` tag。现在客户端只做**棱镜 Prism 账号中心**
+>    的 OAuth 客户端（设置 → 通用 → 账号）：授权在系统浏览器里完成，本机用回环端口收一次
+>    回调，访问令牌留在 Rust 侧、不下发前端。
 > 3. **联机核心已暂时断开**：`wgp-core` 依赖与其 Tauri 命令已移除，项目可独立构建，
 >    不再需要仓库外的 `mc-link-core`。重新接入参考 `legacy-wgp-p2p-v0.4.0` tag。
 >    过渡期点击"开始联机"会失败，联机能力将在 UI 重构与插件系统落地后重新接入。

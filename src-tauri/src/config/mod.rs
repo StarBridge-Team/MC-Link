@@ -1,3 +1,4 @@
+pub mod app_config;
 pub mod check;
 pub mod push;
 pub mod read;

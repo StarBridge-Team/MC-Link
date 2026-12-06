@@ -17,8 +17,10 @@
     "flatpak:repo": "node scripts/flatpak-repo.mjs",
     "licenses": "node scripts/gen-licenses.mjs",
     "licenses:check": "node scripts/gen-licenses.mjs --check",
+    "check:plugin-schema": "node scripts/check-plugin-schema.mjs",
     "signer:generate": "node scripts/gen-signer.mjs",
-    "signer:sync": "node scripts/gen-signer.mjs --sync"
+    "signer:sync": "node scripts/gen-signer.mjs --sync",
+    "pack:plugin": "node scripts/pack-plugin.mjs"
   },
   "dependencies": {
     "@fontsource/poppins": "^5.3.0",
@@ -26,6 +28,7 @@
     "@m3e/web": "^2.8.3",
     "@tauri-apps/api": "^2.12.1",
     "@tauri-apps/plugin-deep-link": "^2.4.9",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2",
     "@vue/shared": "^3.5.40",
     "clsx": "^2.1.1",

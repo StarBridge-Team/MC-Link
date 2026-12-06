@@ -341,6 +341,22 @@ export default {
     sectionsEmpty: "No extra settings sections",
   },
 
+  account: {
+    title: "Account",
+    desc: "Sign in to the Prism account center. Authorization happens in your system browser; the app only receives one callback on a loopback address",
+    signedOut:
+      "Signed out. Sign in to see account details here; the player name used when connecting is still set separately under General.",
+    waiting:
+      "The browser is open. Finish authorizing in the account center, then come back here (waiting up to three minutes).",
+    login: "Sign in",
+    logout: "Sign out",
+    siteLabel: "Account service",
+    offlineNote:
+      "Your player name and offline UUID are not affected by signing in; they stay under General.",
+    tokenNote:
+      "The access token stays in your local data directory and never reaches the interface; signing out deletes it.",
+  },
+
   plugins: {
     title: "Plugins",
     desc: "Adapters, detectors and couplers are all plugins; unknown values are ignored instead of failing",
@@ -387,8 +403,26 @@ export default {
     fallback: "Fallback order",
     games: "Games",
     warnings: "Load warnings",
+    incompatible: "Incompatible host version",
+    incompatibleWith: "Requires core {range}",
+    engineHost: "Node Host",
     total: "{count} in total",
     matched: "{count} matched",
+    /** Local plugin package install (offline/developer path beside the market). */
+    install: "Install package",
+    installDialog: "MC Link plugin package",
+    installed: "Installed {name} {version}",
+    installFailed: "Failed to install plugin package",
+    unsignedTitle: "Unsigned plugin package",
+    unsignedConfirm:
+      "This package is not signed, so its origin and integrity cannot be verified. It will run as \"unsigned\" with only the minimal permissions (loopback listening, loopback connections, its own data directory). Install anyway?",
+    installAnyway: "Install anyway",
+    uninstall: "Uninstall",
+    uninstallTitle: "Uninstall plugin",
+    uninstallConfirm:
+      "Uninstall \"{name}\"? The plugin directory will be deleted, but its data directory is kept so a reinstall can resume where it left off.",
+    uninstalled: "Uninstalled \"{name}\"",
+    uninstallFailed: "Failed to uninstall",
   },
 
   // The Game page: market / games / plugins share one shell (views/GameView.vue)

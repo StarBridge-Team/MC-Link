@@ -343,6 +343,18 @@ export default {
     sectionsEmpty: "没有额外的设置分区",
   },
 
+  account: {
+    title: "账号",
+    desc: "登录棱镜 Prism 账号中心。授权在系统浏览器里完成，本机只在回环地址上接收一次回调",
+    signedOut: "未登录。登录后可在这里查看账号信息；联机用的玩家名仍在「通用」里单独设置。",
+    waiting: "已打开浏览器，请在账号中心完成授权后回到这里（最多等待三分钟）。",
+    login: "登录",
+    logout: "退出登录",
+    siteLabel: "账号服务",
+    offlineNote: "玩家名与离线 UUID 不受登录影响，仍在「通用」里维护。",
+    tokenNote: "访问令牌只保存在本机数据目录，不会发给界面；退出登录会一并删除。",
+  },
+
   plugins: {
     title: "插件",
     desc: "适配器、检测器与耦合器都由插件提供；未知取值会被忽略而不是让加载失败",
@@ -389,8 +401,27 @@ export default {
     fallback: "回退顺序",
     games: "适用游戏",
     warnings: "加载告警",
+    /** hostRange 与当前核心不兼容（插件已被禁用，不是用户关的）。 */
+    incompatible: "宿主版本不兼容",
+    incompatibleWith: "需要核心 {range}",
+    engineHost: "Node Host",
     total: "共 {count} 个",
     matched: "匹配 {count} 个",
+    /** 本地插件包安装（市场之外的离线/开发者路径）。 */
+    install: "安装插件包",
+    installDialog: "MC Link 插件包",
+    installed: "已安装 {name} {version}",
+    installFailed: "安装插件包失败",
+    unsignedTitle: "插件包未签名",
+    unsignedConfirm:
+      "这个插件包没有签名，无法确认来源与完整性。它将以「未签名」身份运行，只获得最小权限（回环监听、连回环、读写自身数据）。仍要安装吗？",
+    installAnyway: "仍要安装",
+    uninstall: "卸载",
+    uninstallTitle: "卸载插件",
+    uninstallConfirm:
+      "确定卸载「{name}」？插件安装目录会被删除，但数据目录会保留，重新安装后可继续使用。",
+    uninstalled: "已卸载「{name}」",
+    uninstallFailed: "卸载失败",
   },
 
   // 「游戏」页：市场 / 游戏 / 插件 三个模式共用一套外壳（views/GameView.vue）

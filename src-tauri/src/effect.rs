@@ -1,4 +1,4 @@
-//! 窗口效果（Mica / Acrylic / macOS 材质）。
+//! 窗口效果（Mica / Acrylic）。
 //!
 //! # 为什么改为调用官方 API
 //!
@@ -15,6 +15,13 @@
 //! 唯一保留的手写 FFI 是 [`set_immersive_dark_mode`]：Tauri 没有对应 API
 //! （官方材质接口不接受"只改亮暗、不动材质"的语义），而 Mica/Acrylic 的明暗
 //! 恰恰由这个属性决定。
+//!
+//! # 为什么没有 macOS 分支
+//!
+//! 平台矩阵里没有 macOS（见 `docs/plugin-gateway-reload.md` §4），`lib.rs` 用
+//! `compile_error!` 挡住了 macOS 构建。此前那些 `#[cfg(target_os = "macos")]` 分支
+//! （hud_window 默认值、`clear_vibrancy` 补清空）从未被任何人验证过编译，
+//! 留着只会让读者以为"macOS 是支持的"。
 
 use tauri::utils::config::WindowEffectsConfig;
 // 官方在 tauri::window 下把这两个枚举重命名为 Effect / EffectState
@@ -23,16 +30,13 @@ use tauri::Manager;
 
 /// 返回当前平台默认窗口效果。
 pub fn get_default_effect() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        "hud_window".to_string()
-    }
     #[cfg(windows)]
     {
         "mica".to_string()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(windows))]
     {
+        // Linux 没有材质兜底（`set_effects` 在 Linux 上是空操作），默认"无效果"
         "none".to_string()
     }
 }
@@ -61,7 +65,7 @@ pub fn setup_window_effects(app: &tauri::App, effect: &str, tint: f64, dark: boo
 /// 注意它的作用范围很窄，**只有 Acrylic 会真的用上**：
 /// Windows 的 `apply_acrylic` 接收一个 color，而 `apply_mica` 只设
 /// `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW` —— Mica 的浓淡完全由系统合成器决定，
-/// 这个值会被静默忽略（macOS 的 hud_window 同理不受它控制）。
+/// 这个值会被静默忽略。
 ///
 /// 想控制"看得见多少材质"应该用页面背景的不透明度
 /// （`config::PersonalizationSettings::background_opacity`），那是压在上层的一层，
@@ -71,15 +75,6 @@ pub fn setup_window_effects(app: &tauri::App, effect: &str, tint: f64, dark: boo
 /// 染色色相只影响"半透明的那一半"叠上来的观感）。
 pub fn apply_effect(window: &tauri::WebviewWindow, effect: &str, tint: f64, dark: bool) {
     let config = effects_for(effect, tint, dark);
-
-    // 官方实现在 Windows 下会用 clear_mica/clear_acrylic/clear_blur 清空，
-    // 但 macOS 分支**不处理"清空"**（tauri/src/vibrancy/mod.rs 的 else 只对 windows 生效）。
-    // 若不补这一步，macOS 上从 hud_window 切到"无效果"会残留材质视图。
-    #[cfg(target_os = "macos")]
-    if config.is_none() {
-        clear_macos_vibrancy(window);
-    }
-
     if let Err(e) = window.set_effects(config) {
         eprintln!("[窗口效果] 应用 {effect} 失败: {e}");
     }
@@ -95,11 +90,11 @@ pub fn apply_effect(window: &tauri::WebviewWindow, effect: &str, tint: f64, dark
 /// 视觉上仍是纯色卡片，但白边消失了。圆角由 `window::region::apply_round_region`
 /// 用 `SetWindowRgn` 裁窗口形状，材质也会跟着被裁掉。
 ///
-/// # 这个"材质兜底"只存在于 Windows / macOS
+/// # 这个"材质兜底"只存在于 Windows
 ///
 /// `Effect::Tabbed` 的落地实现来自 `window-vibrancy`（Tauri 自己的跨平台材质库），
 /// 它**没有 Linux 实现**：Tauri 官方的 `set_effects` 在 Linux 上是**空操作**
-/// （`tauri/src/vibrancy/mod.rs` 里 Windows / macOS 两个分支都不命中）。
+/// （`tauri/src/vibrancy/mod.rs` 里只有 Windows 分支命中）。
 ///
 /// 因此在 Linux 上，"套材质 → 窗口进入合成模式 → 底色不是白的"这条链条**不成立**：
 /// Linux 面板是否透明**完全**依赖 `background_color(0,0,0,0)` + `transparent(true)`
@@ -112,7 +107,7 @@ pub fn apply_effect(window: &tauri::WebviewWindow, effect: &str, tint: f64, dark
 /// `background_color()` 也只有 builder 上的 setter（`set_background_color` 同样是只写），
 /// 读不回来。所以这里**不臆造探测**，只按平台把依赖条件说清楚，让排查有据可查。
 pub(crate) fn apply_tray_menu_effect(window: &tauri::WebviewWindow) {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
         let config = WindowEffectsConfig {
             effects: vec![Effect::Tabbed],
@@ -122,7 +117,7 @@ pub(crate) fn apply_tray_menu_effect(window: &tauri::WebviewWindow) {
             eprintln!("[窗口效果] 托盘面板材质应用失败: {e}");
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     {
         // Linux 没有材质兜底：`set_effects` 在这里是空操作，调了也没有任何效果。
         // 直接说清楚透明依赖什么条件——异常时面板显示为白底，这一行就是线索。
@@ -136,8 +131,8 @@ pub(crate) fn apply_tray_menu_effect(window: &tauri::WebviewWindow) {
 
 /// 效果名 → 官方参数；`None` 表示清空材质。
 ///
-/// 各平台不认识的取值由官方实现自行忽略（Windows 只认 Mica/Acrylic/Blur/Tabbed，
-/// macOS 只认材质枚举），因此这里不需要再写平台分支。
+/// 平台不认识的取值由官方实现自行忽略（Windows 只认 Mica/Acrylic/Blur/Tabbed），
+/// 因此这里不需要再写平台分支。
 fn effects_for(effect: &str, tint: f64, dark: bool) -> Option<WindowEffectsConfig> {
     let effect = match effect {
         "mica" => Effect::Mica,
@@ -150,7 +145,7 @@ fn effects_for(effect: &str, tint: f64, dark: bool) -> Option<WindowEffectsConfi
 
     Some(WindowEffectsConfig {
         effects: vec![effect],
-        // macOS 的材质状态（Windows 忽略此项）：保持迁移前的行为，固定为 Active
+        // 材质状态固定为 Active（Windows 忽略此项；保留是为了与迁移前的行为一致）
         state: Some(EffectState::Active),
         radius: None,
         // `color` 就是材质染色层的颜色。此前留空靠官方默认（不透明纯色），
@@ -185,20 +180,6 @@ fn clamp_tint(tint: f64) -> f64 {
         return 0.0;
     }
     tint.clamp(0.0, 100.0)
-}
-
-/// 移除 macOS 上已添加的 vibrancy 视图。
-///
-/// Tauri 的 `set_effects(None)` 在 macOS 上是 no-op，这里用官方材质库
-/// （`window-vibrancy`，Tauri 内部同款）做真正的移除。
-///
-/// 注：本函数只在 macOS 编译，无法在当前 Windows 开发机上验证编译，
-/// 若在 macOS 上构建报错，请检查 `clear_vibrancy` 的入参（可能需要传值而非引用）。
-#[cfg(target_os = "macos")]
-fn clear_macos_vibrancy(window: &tauri::WebviewWindow) {
-    if let Err(e) = window_vibrancy::clear_vibrancy(window) {
-        eprintln!("[窗口效果] 移除 macOS 材质失败: {e}");
-    }
 }
 
 /// 设置窗口沉浸式深色模式（`DWMWA_USE_IMMERSIVE_DARK_MODE`）。
@@ -282,8 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn macos_material_state_is_active() {
-        // 与迁移前的手写实现保持一致（setState: NSVisualEffectStateActive）
+    fn material_state_is_active() {
+        // 与迁移前的手写实现保持一致（材质状态固定 Active，Windows 忽略此项）
         assert_eq!(
             effects_for("hud_window", 0.0, false).unwrap().state,
             Some(EffectState::Active)
@@ -319,9 +300,7 @@ mod tests {
         let d = get_default_effect();
         #[cfg(windows)]
         assert_eq!(d, "mica");
-        #[cfg(target_os = "macos")]
-        assert_eq!(d, "hud_window");
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(windows))]
         assert_eq!(d, "none");
     }
 }

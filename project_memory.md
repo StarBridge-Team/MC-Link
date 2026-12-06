@@ -462,25 +462,36 @@ WGP Core（AGPL）同理——**必须保持"独立程序"边界，不得直接�
 - ~~`save_setting` 命令无调用者~~ → 服务端下发的"更多设置"分区已接线（`SettingMeta` + `save_setting`）。
 - 仍未解决的只有：插件安装器缺后端、检测/耦合类无内置实现。
 
-## 认证方案（2026-09-30 更新）
+## 认证方案（2026-11-22 更新）
 
-### 现状：客户端不含任何登录功能
+### 现状：只有「账号中心客户端」，没有认证服务端
 
-- **已移除全部认证实现**，包括：
-  - 客户端：登录、Token 校验、桌面登录 init/poll、用户信息与头像代理、Token 解密
-  - 服务端：`central-server/` 整体移除（该服务将另行重写，不在本仓库）
-- **不要重新引入** Token 登录、OAuth 登录、账号会话或任何自建认证服务。
-- 历史实现保留在 `legacy-auth-central-v0.4.0` tag，仅用于查阅，不再维护。
+- 本仓库**不含任何认证服务**：v0.4.0 的 `central-server/`（Token / OAuth 实现）
+  已整体移除，历史实现只保留在 `legacy-auth-central-v0.4.0` tag 供查阅，不再维护。
+- 客户端已接入**棱镜 Prism 账号中心**（`https://account-mclink.cc.cd`，
+  根路径 `implementationName = Prism-Auth`）作为账号入口：OAuth 公开客户端
+  `friend-site`，授权页 `GET /oauth/authorize`，用户信息
+  `GET /api/oauth/userinfo?access_token=…`。
+- 回调只能走**回环 HTTP**：账号中心只接受 `http(s)://` 开头的回调地址，
+  `mclink://` 这类自定义协议会被 400 拒掉。因此按 RFC 8252 在 `127.0.0.1`
+  的临时端口上收一次回调；`state` 每次随机，回调里对不上就丢弃。
+- 会话落在 `Setting/account-auth.yml`，`domain/account/auth.rs` 是唯一读写方：
+  `token` 明文落盘（Unix 收紧为 `0600`），**不出后端**——前端只拿 `AccountSession`
+  视图。登录/退出广播 `mclink://account/session`，各窗口据此刷新投影。
+- 与离线身份**分开**：`Setting/account.yml` 的 `player_name` 与离线 UUID 不受登录影响；
+  登录也不会自动改玩家名（改名等于换身份，必须由用户显式保存）。
 
-### 后续方向
+### 边界
 
-- 账号鉴权将由 **OpenXigoID** 与 **Prism Auth** 实现。
-- 现阶段**暂不考虑登录功能**，客户端所有功能均在未登录状态下可用。
-- 集成时以上述两者为唯一鉴权入口，不再自建认证服务与账号存储。
+- **不要自建认证服务**，也不要在客户端另做一套 Token 校验或会话存储：
+  账号能力的唯一入口是账号中心（将来若接 OpenXigoID，同样按"外部 IdP + 客户端"处理）。
+- 令牌目前只支撑「登录 + 显示账号信息」，尚未接皮肤 / 外置登录等在线能力。
+  新增用途时把请求放在 Rust 侧，令牌不随 IPC 下发前端。
 
 ## 易被误删的非认证内容
 
-- `Setting/account.yml` 的字段是 `player_name`（玩家显示名），**与认证无关**。
+- `Setting/account.yml` 的字段是 `player_name`（玩家显示名），**与认证无关**
+  （在线会话在 `Setting/account-auth.yml`）。
 - `Setting/connector.yml` 是 MC 局域网扫描配置（`default_port`、`lan_scan_enabled`），**与 WGP 无关**。
 - `deep_link`（`mclink://` 协议）是通用 URL 分发机制，非认证专用，保留待用。
 - `uapi-sdk-rust` 用于 `get_ip_info`（网络 IP 归属查询），非认证依赖，保留。
